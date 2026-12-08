@@ -1,5 +1,6 @@
 - 不要修改 README，docs/*，scripts下的直接文件和 scripts/ram，这些是课程项目要求
 - 在 interfaces.md 中对应修改接口，interfaces.md 仅用于描述项目接口和实现流程，无需验收或其他信息
+- 一定要保证代码**简洁**，只需要通过课程测试即可，**不会出现**的行为**不处理**
 - 语言要求使用system verilog 2005
 - 需要能够确保代码可以仿真和综合
 - 运行环境由 docker 提供；如果在 Windows 上，则参考 `toolchain/USAGE.md` 进行运行和测试。
