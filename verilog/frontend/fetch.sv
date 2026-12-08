@@ -52,18 +52,26 @@ module fetch #(
     reg output_held;
     wire [31:0] lane_pc [0:FETCH_WIDTH-1];
     wire [31:0] lane_next_pc [0:FETCH_WIDTH-1];
-    wire [DCW-1:0] request_count=offer_valid?offer_count:create_count;
-    wire [31:0] request_pc=offer_valid?offer_pc:next_pc;
-    wire [31:0] request_next_pc=offer_valid?offer_next_pc:create_next_pc;
-    wire [FETCH_WIDTH*33-1:0] request_meta=offer_valid?offer_meta:create_meta;
+    wire [31:0] redir_pc=fetch_redirect_payload[GEN_WIDTH +: 32];
+    wire [GEN_WIDTH-1:0] redir_gen=fetch_redirect_payload[GEN_WIDTH-1:0];
+    wire [31:0] cur_pc=fetch_redirect_valid?redir_pc:next_pc;
+    wire [GEN_WIDTH-1:0] cur_gen=fetch_redirect_valid?redir_gen:fetch_gen;
+    wire [FIDW-1:0] cur_tail=fetch_redirect_valid?FIDW'(0):tail_q;
+    wire [QCW-1:0] cur_count_q=fetch_redirect_valid?QCW'(0):count_q;
+    wire [OCW-1:0] cur_outstanding=fetch_redirect_valid?OCW'(0):outstanding_q;
+    wire cur_offer=fetch_redirect_valid?1'b0:offer_valid;
+    wire [DCW-1:0] request_count=cur_offer?offer_count:create_count;
+    wire [31:0] request_pc=cur_offer?offer_pc:cur_pc;
+    wire [31:0] request_next_pc=cur_offer?offer_next_pc:create_next_pc;
+    wire [FETCH_WIDTH*33-1:0] request_meta=cur_offer?offer_meta:create_meta;
     wire request_ram=request_pc[31:28]==0;
     wire running=!reset && !fetch_redirect_valid;
     wire req_fire=ic_req_valid && ic_req_ready;
-    wire create_fire=running && request_count!=0 && (!request_ram || req_fire);
+    wire create_fire=!reset && request_count!=0 && (!request_ram || req_fire);
     wire [DCW-1:0] rsp_count=ic_rsp_payload[32*FETCH_WIDTH +: DCW];
     wire [FIDW-1:0] rsp_id=ic_rsp_payload[32*FETCH_WIDTH+DCW +: FIDW];
     wire [GEN_WIDTH-1:0] rsp_gen=ic_rsp_payload[32*FETCH_WIDTH+DCW+FIDW +: GEN_WIDTH];
-    wire rsp_current=ic_rsp_valid && rsp_gen==fetch_gen;
+    wire rsp_current=running && ic_rsp_valid && rsp_gen==fetch_gen;
     wire out_fire=fetch_valid && fetch_ready;
     wire [FIDW-1:0] read_slot [0:FETCH_WIDTH-1];
     wire [64:0] head_meta [0:FETCH_WIDTH-1];
@@ -72,8 +80,8 @@ module fetch #(
     wire [FETCH_WIDTH*32-1:0] inst_bank_data [0:FETCH_WIDTH-1];
 
     assign lookup_pc=next_pc;
-    assign ic_req_valid=running && request_count!=0 && request_ram;
-    assign ic_req_payload={fetch_gen,tail_q,request_count,request_pc};
+    assign ic_req_valid=!reset && request_count!=0 && request_ram;
+    assign ic_req_payload={cur_gen,cur_tail,request_count,request_pc};
     assign fetch_valid=running && fetch_count!=0;
     assign fetch_count=output_held?held_count:ready_count;
     assign fetch_packet=output_held?held_packet:ready_packet;
@@ -85,8 +93,8 @@ module fetch #(
         end
     end
     for (genvar lane=0; lane<FETCH_WIDTH; lane=lane+1) begin : g_lane
-        pc_increment #(.WORDS(lane)) inc_pc(.pc(next_pc),.next_pc(lane_pc[lane]));
-        pc_increment #(.WORDS(lane+1)) inc_next(.pc(next_pc),.next_pc(lane_next_pc[lane]));
+        pc_increment #(.WORDS(lane)) inc_pc(.pc(cur_pc),.next_pc(lane_pc[lane]));
+        pc_increment #(.WORDS(lane+1)) inc_next(.pc(cur_pc),.next_pc(lane_next_pc[lane]));
         assign read_slot[lane]=head_q+FIDW'(lane);
         assign head_meta[lane]=meta_bank_data[int'(read_slot[lane])%FETCH_WIDTH][lane*65 +: 65];
         assign head_inst[lane]=inst_bank_data[int'(read_slot[lane])%FETCH_WIDTH][lane*32 +: 32];
@@ -106,11 +114,11 @@ module fetch #(
             meta_write=0; inst_write=0; meta_addr=0; inst_addr=0; meta_data=0; inst_data=0;
             for (integer lane=0; lane<FETCH_WIDTH; lane=lane+1) begin
                 if (create_fire && lane<int'(request_count) &&
-                    ((int'(tail_q)+lane)%FETCH_QUEUE_DEPTH)%FETCH_WIDTH==bank) begin
+                    ((int'(cur_tail)+lane)%FETCH_QUEUE_DEPTH)%FETCH_WIDTH==bank) begin
                     meta_write=1;
-                    meta_addr=BIW'(((int'(tail_q)+lane)%FETCH_QUEUE_DEPTH)/FETCH_WIDTH);
+                    meta_addr=BIW'(((int'(cur_tail)+lane)%FETCH_QUEUE_DEPTH)/FETCH_WIDTH);
                     meta_data={request_pc+32'(lane*4),request_meta[lane*33 +: 33]};
-                    if (!request_ram) begin inst_write=1; inst_addr=meta_addr; inst_data=0; end
+                    if (!request_ram) begin inst_write=1; inst_addr=meta_addr; end
                 end
                 if (rsp_current && lane<int'(rsp_count) &&
                     ((int'(rsp_id)+lane)%FETCH_QUEUE_DEPTH)%FETCH_WIDTH==bank) begin
@@ -128,14 +136,14 @@ module fetch #(
             .read_addr(read_addr),.read_data(inst_bank_data[bank]));
     end
     always @* begin
-        create_count=0; create_next_pc=next_pc; create_meta=0; stop_create=0;
+        create_count=0; create_next_pc=cur_pc; create_meta=0; stop_create=0;
         for (integer lane=0; lane<FETCH_WIDTH; lane=lane+1) begin
             create_meta[lane*33 +: 33]={lane_next_pc[lane],1'b0};
-            if (next_pc[31:28]==0 && pred_taken[lane])
+            if (!fetch_redirect_valid && cur_pc[31:28]==0 && pred_taken[lane])
                 create_meta[lane*33 +: 33]={pred_npc[lane*32 +: 32],1'b1};
-            if (!stop_create && int'(count_q)+lane<FETCH_QUEUE_DEPTH &&
-                int'(next_pc[2 +: LINE_W])+lane<LINE_WORDS &&
-                (next_pc[31:28]!=0 || int'(outstanding_q)+lane<IFETCH_OUTSTANDING)) begin
+            if (!stop_create && int'(cur_count_q)+lane<FETCH_QUEUE_DEPTH &&
+                int'(cur_pc[2 +: LINE_W])+lane<LINE_WORDS &&
+                (cur_pc[31:28]!=0 || int'(cur_outstanding)+lane<IFETCH_OUTSTANDING)) begin
                 create_count=create_count+1'b1;
                 create_next_pc=create_meta[lane*33+1 +: 32];
                 if (create_meta[lane*33]) stop_create=1;
@@ -164,10 +172,15 @@ module fetch #(
         end
     end
     always @(posedge clock) begin
-        if (reset || fetch_redirect_valid) begin
+        if (reset) begin
             head_q<=0; tail_q<=0; count_q<=0; outstanding_q<=0; offer_valid<=0;
-            next_pc<=reset?RESET_PC:fetch_redirect_payload[GEN_WIDTH +: 32];
-            fetch_gen<=reset?0:fetch_redirect_payload[GEN_WIDTH-1:0];
+            next_pc<=RESET_PC; fetch_gen<=0;
+        end else if (fetch_redirect_valid) begin
+            head_q<=0; fetch_gen<=redir_gen; offer_valid<=0;
+            tail_q<=create_fire?FIDW'(request_count):FIDW'(0);
+            count_q<=create_fire?QCW'(request_count):QCW'(0);
+            outstanding_q<=req_fire?OCW'(request_count):OCW'(0);
+            next_pc<=create_fire?request_next_pc:redir_pc;
         end else begin
             outstanding_q<=outstanding_q+(req_fire?OCW'(request_count):OCW'(0))-
                 (rsp_current?OCW'(rsp_count):OCW'(0));
@@ -184,8 +197,13 @@ module fetch #(
     end
     for (genvar slot=0; slot<FETCH_QUEUE_DEPTH; slot=slot+1) begin : g_slot
         always @(posedge clock) begin
-            if (reset || fetch_redirect_valid) state[slot]<=0;
-            else begin
+            if (reset) state[slot]<=0;
+            else if (fetch_redirect_valid) begin
+                state[slot]<=0;
+                for (integer lane=0; lane<FETCH_WIDTH; lane=lane+1)
+                    if (create_fire && lane<int'(request_count) && FIDW'(lane)==FIDW'(slot))
+                        state[slot]<=request_ram?2:3;
+            end else begin
                 for (integer lane=0; lane<FETCH_WIDTH; lane=lane+1) begin
                     if (rsp_current && lane<int'(rsp_count) && state[slot]==2 &&
                         FIDW'(int'(rsp_id)+lane)==FIDW'(slot)) state[slot]<=3;

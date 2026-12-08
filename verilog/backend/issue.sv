@@ -29,7 +29,6 @@ module issue #(
     output wire early_wake_valid,
     output wire [PW-1:0] early_wake_pdst,
     output wire alu_exec_valid, mul_exec_valid, mem_exec_valid,
-    output wire mem_addr_valid,
     input wire alu_exec_ready, mul_exec_ready, mem_exec_ready,
     output wire [ALU_EXEC_BITS-1:0] alu_exec_payload,
     output wire [MUL_EXEC_BITS-1:0] mul_exec_payload,
@@ -96,9 +95,6 @@ module issue #(
     assign alu_exec_valid=!reset && busy[0] && survives(alu_q[ALU_EXEC_BITS-1 -: RW]);
     assign mul_exec_valid=!reset && busy[1] && survives(mul_q[MUL_EXEC_BITS-1 -: RW]);
     assign mem_exec_valid=!reset && busy[2] && survives(mem_q[MEM_EXEC_BITS-1 -: RW]);
-    // RAM reads may be accepted on a recovery edge and drained by generation.
-    // Keep cancellation off the address-generation / cache request path.
-    assign mem_addr_valid=!reset && busy[2];
     // Cancellation removes dependent younger IQ entries at the same edge.
     // Do not route squash through this predictive wakeup's selection path.
     assign early_wake_valid=!reset && busy[0] && alu_exec_ready;

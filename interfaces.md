@@ -1,6 +1,6 @@
 # 当前实现与接口约定
 
-本文件描述 `verilog/filelist.f` 中的实际实现，是 RTL 接口、参数和开发流程的维护入口。实现为 **RV32IM、IF/ID/EX/MEM/WB 五级主流水、可配置单/双分派、单/双发射、乱序执行、顺序提交**；写回和提交宽度独立配置。默认 `DISPATCH_WIDTH=2, ISSUE_WIDTH=2`。RTL 使用 SystemVerilog 2005，构建器显式指定 `1800-2005`。存储器由官方 `scripts/ram/sram_fakeram.sv` 提供，构建与综合脚本负责加入它。
+本文件描述 `verilog/filelist.f` 中的实际实现，是 RTL 接口、参数和开发流程的维护入口。实现为 **RV32IM、IF/ID/EX/MEM/WB 五级主流水、可配置单/双分派、单/双/三发射、乱序执行、顺序提交**；写回和提交宽度独立配置。默认 `DISPATCH_WIDTH=2, ISSUE_WIDTH=3`。RTL 使用 SystemVerilog 2005，构建器显式指定 `1800-2005`。存储器由官方 `scripts/ram/sram_fakeram.sv` 提供，构建与综合脚本负责加入它。
 
 ## 1. 文件布局与职责
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `verilog/` | `student_top.sv`、`filelist.f` | 参数、模块连接、综合文件清单 |
 | `verilog/frontend/` | `fetch.sv`、`icache.sv` | PC、取指队列、generation 过滤、指令缓存 |
-| 同上 | `decode.sv`、`branch_predictor.sv` | 组合译码；BTB 与局部历史索引的 2 位 BHT 预测 |
+| 同上 | `decode.sv`、`branch_predictor.sv` | 组合译码；BTB 与局部历史索引的 3 位 BHT 预测 |
 | `verilog/backend/` | `rename.sv`、`rename_dual.sv`、`prf.sv` | 单/双分派 RAT、物理寄存器分配、就绪位、检查点；物理寄存器值 |
 | 同上 | `iq_core.sv`、`iq_alu.sv`、`iq_mem.sv` | 共用年龄关系、唤醒和选择；ALU 与访存队列适配 |
 | 同上 | `issue.sv` | 候选仲裁后的操作数读取与保持，ALU/MUL/MEM 入口及完成旁路 |
@@ -31,7 +31,7 @@
 | 参数 | 默认 | 支持范围 / 约束 |
 | --- | ---: | --- |
 | `DISPATCH_WIDTH` | 2 | 1、2；取指、预测、译码宽度及每周期有序分配 ROB 项数上限 |
-| `ISSUE_WIDTH` | 2 | 1、2；每周期捕获 IQ 候选数上限，与分派/写回/提交宽度独立 |
+| `ISSUE_WIDTH` | 3 | 1、2、3（3 要求 `DISPATCH_WIDTH=2`）；每周期捕获 IQ 候选数上限，与分派/写回/提交宽度独立 |
 | `WB_WIDTH` | 3 | 1、2、3；物理写口与 ROB 完成通道数 |
 | `COMMIT_WIDTH` | 2 | 1 至 `ROB_DEPTH`；顺序提交上限 |
 | `ROB_DEPTH` | 64 | 不小于 2 的 2 次幂 |
@@ -57,27 +57,27 @@
 
 `word_adder` 使用 32 位加法并接收 1 位 `carry_in`，输出低 32 位；`word_compare` 输出无符号小于与相等；`pc_increment.WORDS` 指定 PC 增加的 4 字节字数。三者均为组合逻辑，使用标准运算符，由综合器映射。
 
-两个宽度独立支持 `(1,1)`、`(1,2)`、`(2,1)`、`(2,2)`。取指、I-cache 响应与组合 decode 宽度跟随 `DISPATCH_WIDTH`，各通道 count 宽度为 `DCW=ceil(log2(DISPATCH_WIDTH+1))`。有效包是从 lane 0 开始的连续前缀，双宽时 count 为 1 或 2；预测跳转和缓存行末尾截断取指包。
+两个宽度独立支持 `(1,1)`、`(1,2)`、`(2,1)`、`(2,2)`、`(2,3)`。取指、I-cache 响应与组合 decode 宽度跟随 `DISPATCH_WIDTH`，各通道 count 宽度为 `DCW=ceil(log2(DISPATCH_WIDTH+1))`。有效包是从 lane 0 开始的连续前缀，双宽时 count 为 1 或 2；预测跳转和缓存行末尾截断取指包。
 
-双分派由 `rename_dual` 的 `2*DECODE_WIDTH` 项译码缓冲形成有序前缀，顶层连接 `DECODE_WIDTH=DISPATCH_WIDTH=2`，不等待凑满两条。包可以包含一条算术加一条访存，或两条算术；最多一条访存，最多一条控制流或乘除法。两条算术中，控制流/乘除法进入主 IQ，另一条普通整数进入辅助 IQ；均为普通整数时 lane 0 进入主 IQ。第一条资源充足即允许单条分派；两条资源均足时才分派两条。控制流或非控制流预测修正终止分派包。双发射时主算术候选独立进入第一组读口，辅助整数与访存候选在第二组读口按 ROB 年龄仲裁，每周期最多两条。单发射时三队列共享一组读口，总捕获数不超过一条。单分派通过 generate 保留直接 rename 与单条 ROB metadata，并去掉辅助执行通路。
+双分派由 `rename_dual` 的 `2*DECODE_WIDTH` 项译码缓冲形成有序前缀，顶层连接 `DECODE_WIDTH=DISPATCH_WIDTH=2`，不等待凑满两条。包可以包含一条算术加一条访存，或两条算术；最多一条访存，最多一条控制流或乘除法。两条算术中，控制流/乘除法进入主 IQ，另一条普通整数进入辅助 IQ；均为普通整数时 lane 0 进入主 IQ、lane 1 进入辅助 IQ。单条普通整数（含单发及算术+访存配对）在主/辅助 IQ 间按 `prefer_alu2` 轮转分派，另一队列满时自动切向有空位的队列，由 `alu1_dispatch` / `alu2_dispatch` 分别指示。第一条资源充足即允许单条分派；两条资源均足时才分派两条。控制流或非控制流预测修正终止分派包。三发射时主算术、访存、辅助整数各自拥有独立 PRF 读口组，每周期最多三条，无读口竞争；双发射时主算术独立占用第一组读口，访存优先、辅助整数次之共享第二组读口；单发射时三队列共享一组读口。单分派通过 generate 保留直接 rename 与单条 ROB metadata，并去掉辅助执行通路。
 
-下列实现选择固定为当前路径：SRAM 检查点、顺序关系 IQ 选择、SRAM PRF、寄存 ALU 结果、独立分支解析、MEM/WB 寄存与写回提交合并、LSU 地址生成与访存选择合并、响应完成旁路、已提交 Store 缓冲、D-cache miss 下命中及部分 refill 命中、D-cache 与桥直连、PC 与局部历史索引的 2 位分支预测。各 IQ 与 LSQ 各自仍只有一个分配入口；双算术通过两个独立 IQ 与 ALU 实例执行。
+下列实现选择固定为当前路径：SRAM 检查点、并行二叉树空闲列表、顺序关系 IQ 选择、SRAM PRF、寄存 ALU 结果与分支解析、独立分支解析、MEM/WB 寄存与写回提交合并、寄存 LSU AGU 与完成输出、分配期 LQ/SQ 年龄矩阵、预对齐 Store 数据、分离的缓存 Load 与 Store 转发调度、已提交 Store 缓冲、重定向同周期取指（不经预测器）、D-cache miss 下命中及部分 refill 命中、写回/refill 重叠、D-cache 与桥直连、PC 与局部历史索引的 3 位分支预测。各 IQ 与 LSQ 各自仍只有一个分配入口；双算术通过两个独立 IQ 与 ALU 实例执行。
 
 `iq_core.MEM_QUEUE` 区分 ALU 队列与访存队列的 Store 就绪规则；`UOP_BITS` 和字段偏移用于这两种 payload 的适配。`rename.WAKE_WIDTH` 表示完成唤醒数，顶层接主 ALU、MUL、LSU、辅助 ALU 四源，与 `WB_WIDTH` 不同。IQ 另接两个 ALU 的 early wake。`issue.FORWARD_WIDTH` 和 `lsu.FORWARD_WIDTH` 顶层均接 4，模块独立使用时默认 3。`axi_bridge` 使用 `LD_ID_WIDTH` / `IF_ID_WIDTH` 表示事务 ID 位数；写队列容量在顶层固定为 16。
 
 ## 3. 主数据流与时序
 
-默认双分派、双发射配置按五个主阶段组织，级间采用 valid/ready 与队列回压：
+默认双分派、三发射配置按五个主阶段组织，级间采用 valid/ready 与队列回压：
 
 | 阶段 | 逻辑与级间状态 |
 | --- | --- |
 | IF | PC/预测、I-cache 和取指队列；组合预译码后由 `rename_dual` 的四项缓冲保存 IF/ID 包 |
 | ID | 译码字段、RAT/物理目的分配、IQ 唤醒选择、PRF 读取；`issue` 保持槽是 ID/EX 状态 |
-| EX | ALU、分支解析、多周期乘除法与 LSU 地址生成；ALU 结果寄存器和 LQ/SQ 地址状态构成 EX/MEM 状态 |
-| MEM | 数据缓存、Store 转发、完成源仲裁；ALU 结果沿同一完成通路传递，`wb_arb` 保存 MEM/WB 包 |
+| EX | ALU、分支解析、多周期乘除法与 LSU 地址生成；ALU 结果与分支解析寄存器、LQ/SQ 地址状态构成 EX/MEM 状态 |
+| MEM | 数据缓存、Store 转发、LSU 完成寄存与完成源仲裁；ALU 结果与 LSU 寄存结果沿同一完成通路传递，`wb_arb` 保存 MEM/WB 包 |
 | WB | 使用 MEM/WB 包写 PRF、更新 ROB 完成状态；已就绪的队头连续前缀在同一边沿顺序提交 |
 
-五级描述实际主通路边界，不要求所有指令固定五拍退休。IQ 操作数等待、执行单元回压、缓存 refill、Store 授权和多周期乘除法可使所属阶段停留多拍；已完成的年轻指令仍需等待 ROB 中更老指令。两个发射入口保持乱序选择，默认分派、发射和提交上限为每拍两条，写回上限为每拍三条。
+五级描述实际主通路边界，不要求所有指令固定五拍退休。IQ 操作数等待、执行单元回压、缓存 refill、Store 授权和多周期乘除法可使所属阶段停留多拍；已完成的年轻指令仍需等待 ROB 中更老指令。三个发射入口保持乱序选择，默认分派和提交上限为每拍两条，发射和写回上限为每拍三条。
 
 ```mermaid
 flowchart LR
@@ -119,7 +119,7 @@ flowchart LR
 
 ALU 结果寄存后参与 MEM 阶段完成仲裁，乘除法和访存具有各自的多周期状态。`wb_arb` 将仲裁结果保存到 MEM/WB 寄存器，下一周期向 PRF 和 ROB 输出同一个 WB 包。ROB 从 head 按连续前缀检查已保存完成位及当前 WB tag；写回、旧映射回收和顺序提交可在同一边沿发生，不再为普通指令增加独立提交拍。MEM/WB 包在捕获时和输出时均过滤被 squash 的年轻指令。
 
-分支解析与主 ALU 共享 RR 槽的转发后操作数，每条控制流指令只宣布一次，且不等待结果写回仲裁。ALU 给出真实 next-PC，`branch_ctrl` 校验检查点后发出恢复、重定向和训练。解析有效信号与完成握手各自维护状态，不能用一条固定阶段数来代表所有指令延迟。
+分支解析与主 ALU 共享 RR 槽的转发后操作数，每条控制流指令只宣布一次，且不等待结果写回仲裁。ALU 在 EX/MEM 边沿寄存分支解析结果（`resolve_q`、`resolve_payload_q`），下一周期由 `branch_ctrl` 从寄存器校验检查点并发出恢复、重定向和训练。解析有效信号与完成握手各自维护状态，不能用一条固定阶段数来代表所有指令延迟。
 
 ## 4. 通用握手、编号与压紧布局
 
@@ -134,22 +134,22 @@ ALU 结果寄存后参与 MEM 阶段完成仲裁，乘除法和访存具有各�
 
 记 `W(n)=max(1,ceil(log2(n)))`：`RW=W(ROB_DEPTH)`、`PW=W(PRF_SIZE)`、`LIDW=W(LQ_DEPTH)`、`SIDW=W(SQ_DEPTH)`、`FIDW=W(FETCH_QUEUE_DEPTH)`、`CIDW=W(CHECKPOINT_DEPTH)`、`MIDW=max(LIDW,SIDW)`、`G=GEN_WIDTH`。ROB、outstanding 和已提交 Store FIFO 的计数宽度为 `ceil(log2(DEPTH+1))`。IQ/LQ/SQ/检查点对 rename 提供 1 位 `alu_iq_has_free`、`mem_iq_has_free`、`lq_has_free`、`sq_has_free`、`cp_has_free`；1 表示至少一个当前无效项，不能解释为精确空项数量。`iq_core` 对 wrapper 的对应输出为 `has_free`，不将当周期释放计入当前空位。`IFID=log2(ICACHE_LINE_BYTES/4)`，`DCID=log2(DCACHE_LINE_BYTES/4)`。
 
-以下 payload 均按 **高位到低位** 列出，方括号为字段宽度。默认 `RW=6, PW=7, LIDW=4, SIDW=4, FIDW=4, CIDW=2, MIDW=4, G=16, IFID=4, DCID=5`。
+以下 payload 均按 **高位到低位** 列出，方括号为字段宽度。默认 `RW=6, PW=7, LIDW=4, SIDW=4, FIDW=4, CIDW=3, MIDW=4, G=16, IFID=4, DCID=5`。
 
 | 通道 / payload | 字段：高位 → 低位 | 位数公式 | 默认 |
 | --- | --- | --- | ---: |
 | fetch packet（每路） | `pc[32], inst[32], pred_npc[32]` | 96 | 96 |
 | decode uop（每路） | `pc[32], pred_npc[32], op[6], rs1[5], rs2[5], rd[5], imm[32]` | 117 | 117 |
 | ROB alloc | `old_pdst[PW], kind[2], sq_id[SIDW]` | `PW+2+SIDW` | 13 |
-| ALU IQ | `rob[RW], cp[CIDW], op[6], pdst[PW], psrc1[PW], psrc2[PW], pc[32], imm[32]` | `RW+CIDW+6+3*PW+64` | 99 |
+| ALU IQ | `rob[RW], cp[CIDW], op[6], pdst[PW], psrc1[PW], psrc2[PW], pc[32], imm[32]` | `RW+CIDW+6+3*PW+64` | 100 |
 | MEM IQ | `rob[RW], mem_op[3], mem_id[MIDW], psrc1[PW], psrc2[PW], imm[32]` | `RW+3+MIDW+2*PW+32` | 59 |
 | LSQ alloc | `is_store[1], mem_id[MIDW], rob[RW], pdst[PW]` | `1+MIDW+RW+PW` | 18 |
-| checkpoint alloc | `cp[CIDW], rob[RW], pred_npc[32]` | `CIDW+RW+32` | 40 |
-| ALU execute | `rob[RW], cp[CIDW], op[6], pdst[PW], pc[32], imm[32], a[32], b[32]` | `RW+CIDW+6+PW+128` | 149 |
+| checkpoint alloc | `cp[CIDW], rob[RW], pred_npc[32]` | `CIDW+RW+32` | 41 |
+| ALU execute | `rob[RW], cp[CIDW], op[6], pdst[PW], pc[32], imm[32], a[32], b[32]` | `RW+CIDW+6+PW+128` | 150 |
 | MUL execute | `rob[RW], mul_op[3], pdst[PW], a[32], b[32]` | `RW+3+PW+64` | 80 |
 | MEM execute | `rob[RW], mem_op[3], mem_id[MIDW], base[32], imm[32], data[32]` | `RW+3+MIDW+96` | 109 |
 | FU result | `rob[RW], pdst[PW], value[32]` | `RW+PW+32` | 45 |
-| branch resolve | `rob[RW], cp[CIDW], pc[32], conditional[1], taken[1], target[32], npc[32]` | `RW+CIDW+98` | 106 |
+| branch resolve | `rob[RW], cp[CIDW], pc[32], conditional[1], taken[1], target[32], npc[32]` | `RW+CIDW+98` | 107 |
 | predictor train | `pc[32], conditional[1], taken[1], target[32]` | 66 | 66 |
 | fetch redirect | `pc[32], generation[G]` | `32+G` | 48 |
 | register commit | `old_pdst[PW]` | `PW` | 7 |
@@ -160,9 +160,9 @@ ALU 结果寄存后参与 MEM 阶段完成仲裁，乘除法和访存具有各�
 | D-cache ↔ AXI bridge load | `generation[G], word_id[DCID], addr/data[32]` | `G+DCID+32` | 53 |
 | Store / writeback | `addr[32], data[32], strb[4]` | 68 | 68 |
 
-`fetch_packet` 和 `decode_uop` 总位宽分别为 `96*DISPATCH_WIDTH` 和 `117*DISPATCH_WIDTH`，lane 0 在低位。双分派时 `disp_rob` 为 `DISPATCH_WIDTH*ROB_ALLOC_BITS` 位，第 0 路为最老指令，ROB tag 为 `rob_tail+lane` 的环形下标。`disp_alu`、`disp_alu2`、`disp_mem`、`disp_lsq` 和 `cp_alloc_payload` 各自为单条 payload，承载主算术、辅助整数、访存和末尾分支。`alu2_dispatch` 表示双算术包，辅助 IQ 仅在 `disp_fire && alu2_dispatch` 分配。顶层 `disp_src1_ready/disp_src2_ready` bit 0 对应主 ALU IQ，bit 1 对应 MEM IQ；辅助 ready 由 `alu2_src1_ready/alu2_src2_ready` 提供。单分派时复制原 ready。`alu_disp_prepare/mem_disp_prepare` 表示主算术/访存类别，`alu_disp_valid/mem_disp_valid` 仅在 `disp_fire` 有效。
+`fetch_packet` 和 `decode_uop` 总位宽分别为 `96*DISPATCH_WIDTH` 和 `117*DISPATCH_WIDTH`，lane 0 在低位。双分派时 `disp_rob` 为 `DISPATCH_WIDTH*ROB_ALLOC_BITS` 位，第 0 路为最老指令，ROB tag 为 `rob_tail+lane` 的环形下标。`disp_alu`、`disp_alu2`、`disp_mem`、`disp_lsq` 和 `cp_alloc_payload` 各自为单条 payload，承载主算术、辅助整数、访存和末尾分支。`alu1_dispatch` / `alu2_dispatch` 分别表示主/辅助算术 IQ 本拍有待分配项，对应 IQ 仅在 `disp_fire` 且对应分派标志有效时分配。顶层 `disp_src1_ready/disp_src2_ready` bit 0 对应主 ALU IQ，bit 1 对应 MEM IQ；辅助 ready 由 `alu2_src1_ready/alu2_src2_ready` 提供。单分派时复制原 ready。`alu_disp_prepare/mem_disp_prepare` 表示主算术/访存类别，`alu_disp_valid/mem_disp_valid` 仅在 `disp_fire` 有效。
 
-`rd_addr` 为 `2*ISSUE_WIDTH*PW` 位，`rd_data` 为 `64*ISSUE_WIDTH` 位。单发射的两个读口服务所选候选；双发射的读口 0/1 固定服务算术候选的 rs1/rs2，读口 2/3 固定服务访存候选的 rs1/rs2。`prf.READ_PORTS=2*ISSUE_WIDTH`，读口增加不会复制物理存储或增加写回源。
+`rd_addr` 为 `2*ISSUE_WIDTH*PW` 位，`rd_data` 为 `64*ISSUE_WIDTH` 位。单发射的两个读口服务所选候选；双发射的读口 0/1 固定服务主算术候选的 rs1/rs2，读口 2/3 在访存（优先）与辅助整数候选之间共享；三发射的读口 0/1、2/3、4/5 分别固定服务主算术、访存和辅助整数候选。`prf.READ_PORTS=2*ISSUE_WIDTH`，读口增加不会复制物理存储或增加写回源。
 
 D-cache load 通道直接连接 AXI 桥，`LD_ID_WIDTH=DCID`。每次缺失只填充请求地址所属缓存行，字 ID 是行内下标，响应携带原 generation 与字 ID。
 
@@ -182,7 +182,7 @@ D-cache load 通道直接连接 AXI 桥，`LD_ID_WIDTH=DCID`。每次缺失只�
 
 rename 在 reset 时建立 32 个 architectural register 的初始物理映射，其余寄存器进入 free 集合。目的寄存器分配、RAT 更新、目的 ready 清除与 dispatch 原子发生。ROB 保存旧映射，提交时回收 `old_pdst`，不是当前目的寄存器。完成唤醒在边沿把物理目的标记为 ready。分派输出的源就绪只查 physical 0 和 ready 位；IQ 分派边沿再匹配全部唤醒，接住同周期完成。
 
-`rename_dual` 对包内两条指令分配不同的非零目的寄存器。lane 1 的 rs1/rs2 和 `old_pdst` 通过 lane 0 的目的更新旁路，因此 RAW 等待 lane 0 完成，WAW 的旧映射指向 lane 0 新分配的物理寄存器。x0 不分配；第二条资源不足时只消费第一条。包末分支的检查点保存整个包更新后的 RAT；该包分配的物理寄存器不加入自身检查点的 younger 集合，但加入所有更老的有效检查点。缓冲中的译码指令不拥有任何后端资源。
+`rename_dual` 通过并行最低位/最高位空闲二叉树在 $O(\log\text{PRF\_SIZE})$ 深度内为包内两条指令分配不同的非零目的寄存器，并对 RAT、PRF 状态与检查点写数据分组做扇出缓冲。lane 1 的 rs1/rs2 和 `old_pdst` 通过 lane 0 的目的更新旁路，因此 RAW 等待 lane 0 完成，WAW 的旧映射指向 lane 0 新分配的物理寄存器。x0 不分配；第二条资源不足时只消费第一条。包末分支的检查点保存整个包更新后的 RAT；该包分配的物理寄存器不加入自身检查点的 younger 集合，但加入所有更老的有效检查点。缓冲中的译码指令不拥有任何后端资源。
 
 每个控制流检查点保存包含该指令目的更新后的 RAT，以及后续物理分配集合。RAT 检查点分 bank 存入 SRAM；单分派的空闲 bank 可在控制流分派握手前预写，双分派在真实 `cp_alloc_valid` 时写入整个包更新后的 RAT。实际有效分配与最近一次有效写入 ID 由 `cp_alloc_valid` 更新。读数据提前准备，最近一次有效写入的检查点通过旁路恢复。因此 squash 边沿可以直接恢复 RAT，并回收更年轻的物理分配，不增加恢复等待状态。释放 mask 同时维护 rename 与 branch_ctrl 的检查点有效状态。
 
@@ -200,7 +200,7 @@ rename 接四源完成唤醒；IQ 的低四路为普通完成，高两路为主/
 
 ## 6. 控制流、ROB 与 Store 提交
 
-预测器采用 BTB 和单张 2 位饱和计数器 BHT，BTB 的值存储使用 SRAM。每个 BTB 索引维护最近两个已解析条件分支结果。BHT 索引为 `(word_pc << 2) | local_history` 的低 `HIW` 位；计数器复位为弱不跳转，解析时先用更新前的局部历史训练对应计数器，再移入真实 taken。无条件跳转只使用 BTB 目标，不更新局部历史。`LOOKUP_WIDTH=DISPATCH_WIDTH`，输入 `lookup_pc[32]` 是包首 PC，lane n 查询 `lookup_pc+4*n`；输出 `pred_taken[LOOKUP_WIDTH]` 和 `pred_npc[32*LOOKUP_WIDTH]`。各路共享一个分支训练入口。最近一次 BTB 写入仅在选中 lookup index 后统一旁路；同 index 但 PC tag 不同的最近更新必须屏蔽旧 hit。`BP_ENABLE=0` 时输出顺序 next-PC。fetch 在首个 taken 预测截断取指包，把逐条 next-PC 放进 packet；rename 对非控制流误预测发出前端修正，不触发后端 squash。
+预测器采用 BTB 和单张 3 位饱和计数器 BHT，BTB 的值存储使用 SRAM。每个 BTB 索引维护最近两个已解析条件分支结果。BHT 索引为 `(word_pc << 2) | local_history` 的低 `HIW` 位；计数器复位为弱不跳转（`3'b011`，最高位为 1 时预测跳转），解析时先用更新前的局部历史训练对应计数器，再移入真实 taken。无条件跳转只使用 BTB 目标，不更新局部历史。`LOOKUP_WIDTH=DISPATCH_WIDTH`，输入 `lookup_pc[32]` 是包首 PC，lane n 查询 `lookup_pc+4*n`；输出 `pred_taken[LOOKUP_WIDTH]` 和 `pred_npc[32*LOOKUP_WIDTH]`。各路共享一个分支训练入口。最近一次 BTB 写入仅在选中 lookup index 后统一旁路；同 index 但 PC tag 不同的最近更新必须屏蔽旧 hit。`BP_ENABLE=0` 时输出顺序 next-PC。fetch 在首个 taken 预测截断取指包，把逐条 next-PC 放进 packet；rename 对非控制流误预测发出前端修正，不触发后端 squash。
 
 `branch_ctrl` 仅接受 cp 有效、cp ID 在范围内且 cp ROB tag 匹配的 resolve。比较真实 npc 与保存的 pred_npc，错误时恢复该检查点、释放该检查点及更年轻检查点、保留触发分支和更老指令。正确解析释放自身检查点。分支解析与结果写回路径独立。匹配解析才训练预测器，失效检查点的旧结果不能训练或重定向。后端 mispredict 重定向优先于前端修正；每次重定向将 generation 加 1。
 
@@ -214,35 +214,35 @@ Store 地址和数据准备完后先报告 FU 完成；只有已完成且位于 
 
 LSU 提前读取已提交 Store FIFO 的当前队头和下一项，缓存的当前写完成仅控制最后一级数据选择，使下一条 Store 可以立即发出。LSU 完成选择与写回仲裁的 one-hot 数据选择分别按 16-bit 分组与完整 payload 组织，仲裁顺序和有效握手保持原协议。D-cache 的 valid/dirty 读取采用低位 one-hot 分组和高位组选择，普通请求与 miss 期间命中探测各有独立读取路径。
 
-顶层将完成 valid/pdst 分发至 rename、三个 IQ、两个 issue 和 LSU，完成源顺序为主 ALU、MUL、LSU、辅助 ALU。D-cache 返回 packet 的 hit-under-miss 选择按 16-bit 分组分发；metadata 地址读取与 valid/dirty 更新译码通过缓冲隔离。
+顶层通过 7 路 `distribute_completion` 将完成 valid/pdst 分发至 rename、主 ALU IQ、MEM IQ、主 issue、LSU、辅助 ALU IQ 和辅助 issue，完成源顺序为主 ALU、MUL、LSU、辅助 ALU。D-cache 返回 packet 的 hit-under-miss 选择按 16-bit 分组分发；metadata 地址读取与 valid/dirty 更新译码通过缓冲隔离。
 
 ALU 的真实 next-PC 选择和乘除单元宽寄存器写使能按 16-bit 分组分发。使能分发使用组合缓冲，乘除单元的计算阶段和恢复优先级由上述状态流程控制，数据分组不增加流水级或运算周期。
 
 ## 7. LSU、缓存与外部事务
 
-LSU 分派时分配 LQ/SQ 项；AGU 计算 `base+imm`；当前有效 Load 的地址和 op 可直接参加本周期 Store 依赖检查与 Load 选择，同时在 EX/MEM 边沿写入 LQ。issue 与 LSU 通过 `mem_exec_valid/ready/payload` 接收执行请求；`issue.mem_addr_valid` 连接 `lsu.addr_valid`，表示 RR 槽中可用于准备地址的请求，不经 squash 组合过滤。新 Load 与已保存 LQ 项共用同一个选择器，避免地址生成后再等待一拍才调度。访存请求按字地址发送，SB/SH/SW 根据 byte offset 左移数据并生成 strobe，Load 根据 offset 和 mem_op 扩展有符号/无符号结果。软件应使用自然对齐访问；实现没有跨字拼接或 misalignment trap。
+LSU 分派时分配 LQ/SQ 项并记录分配期年龄矩阵（`lq_older_sq`、`sq_younger`），避免消歧阶段的 `rob_head` 组合比较。issue 与 LSU 通过 `mem_exec_valid/ready/payload` 接收执行请求；AGU 计算 `base+imm` 后在 EX/MEM 边沿寄存地址、字节掩码（`lq_mask`/`sq_mask`）以及按 byte offset 预对齐的 Store 数据（`sq_data`）。Load 按已寄存的 LQ 条目参与 Store 消歧与调度；软件应使用自然对齐访问，实现没有跨字拼接或 misalignment trap。
 
-Load 检查所有更老未提交 Store 与已提交 Store。存在未知地址 Store 时等待；地址重叠时，仅在最新重叠 Store 覆盖完整 Load 字节集合且数据 ready 时转发，否则等待。Load 候选经过依赖检查后按 round-robin 选择，指针从已选项的下一项开始并在深度末尾显式回绕。已保存的 Load 完成和地址/数据就绪的未报告 Store 也按 round-robin 选择，ROB 仍顺序提交。Load 可通过空请求缓冲直接向缓存发请求，地址可来自当前 AGU 或已寄存 LQ；有回压则在边沿保存地址，并由 offer 的 generation/ID 与 LQ 地址保持请求。当前 AGU 的 Store 转发也在该边沿保存扩展后的数据，状态不被地址捕获覆盖。LSU 优先输出结果保持缓冲中的完成；缓冲空闲时，当前匹配的缓存响应可携带 tag、pdst 和扩展后的数据直接旁路到 completion，并优先于队列中已就绪的完成。响应同时写入 LQ 数据/状态，未当周期消费的响应由 LQ 或结果缓冲保存。完成指针仅在结果被消费或捕获到保持缓冲时推进；当前响应优先于队列项，不承诺两者之间的 RR 公平性。
+Load 检查 `lq_older_sq` 标记的所有更老有效 Store（含未提交与已提交）。存在未知地址 Store 时等待；缓存 Load 候选（`cache_load_ready`，无地址重叠）与 Store 转发候选（`load_forward_valid`，最新重叠 Store 覆盖完整字节掩码且数据就绪）分离选择、可同周期并行推进：前者按 round-robin 选择并通过 `offer_valid` 缓冲发向 D-cache，后者选取一条转发 Load，在 `result_q` 可捕获且无更高优先级的缓存响应/就绪队列项时直接写入 `result_q` 并释放 LQ 项，否则暂存至 `lq_data`（`lq_state=3`）。已保存的 Load 完成和地址/数据就绪的未报告 Store 按 round-robin 选择，当前匹配的缓存响应优先于队列项；所有存活检查（`lq_survives`/`sq_survives`）由寄存器并行预计算，最终完成统一经 `result_q` 寄存后输出至完成总线。
 
-LQ 返回匹配同时要求 entry 有效、等待响应状态、ID 和 generation 相同。squash 不能取消已经发到缓存/桥的事务：所有真实读响应都归还 outstanding credit，失效响应不得写入重用的 LQ 项或产生完成。已准备好的 LQ 请求及当前 AGU 的 RAM Load 均允许在 squash 边沿接受读请求，其返回仍带原 generation 并被过滤；地址预览不授权 Store 或 I/O 访问。被取消读仍归还 credit，即使原 LQ ID 已由新 generation 重用，也不能产生旧完成。地址准备不依赖恢复控制，使分支 next-PC 校验不会串联到 Store 消歧与缓存请求组合路径。
+LQ 返回匹配同时要求 entry 有效、等待响应状态、ID、generation 及存活条件满足。squash 不能取消已经发到缓存/桥的事务：所有真实读响应都归还 outstanding credit，失效响应不得写入重用的 LQ 项或产生完成。被取消读仍归还 credit，即使原 LQ ID 已由新 generation 重用，也不能产生旧完成。
 
-I-cache 响应预览保持已捕获的 request generation，不由同周期 redirect 屏蔽；fetch 的对外有效握手仍由 redirect 屏蔽，重定向边沿清空队列所有权。这样恢复控制不会经响应有效性改变待译码的指令 payload。
+I-cache 响应预览保持已捕获的 request generation，不由同周期 redirect 屏蔽；fetch 的对外有效握手与响应消费由 `running = !reset && !fetch_redirect_valid` 屏蔽。重定向周期（`fetch_redirect_valid=1`）上，fetch 直接以重定向 PC 和新 generation 向 I-cache 发起顺序取指（`lookup_pc` 保持为 `next_pc`，该周期不经预测器、`pred_taken` 视为 0），在边沿清空旧队列项的同时记录新发射槽并推进 `next_pc`；I-cache 允许接收该重定向请求并先清除旧 `waiter_valid` 再登记新请求，从而省去一拍重定向空泡。
 
 I-cache 首次 miss 的地址、set/way、generation、计数与有效状态通过八组 `fill_capture` 缓冲分别捕获；使能仍是 `request_fire && !hit_found && !fill_busy`，不增加寄存级或改变请求/响应周期。分组限制分支恢复控制到取指请求寄存器的扇出。
 
 fetch 正常从队头的连续 ready 前缀输出，匹配响应可旁路 instruction SRAM。首次输出回压时保存整包及 count，直到握手或重定向，避免等待期间返回新指令改变已提供的包。
 
-fetch 的 `!reset && !fetch_redirect_valid` 控制请求、分配与有效输出。LSU 的 `disp_valid && !squash_valid` 通过五组 `dispatch_capture` 分别驱动 Store 标志/ROB tag、Load 标志/ROB tag/pdst 捕获；分组为组合缓冲，不改变分配事件或流水周期。
+fetch 的对外输出与旧包消费由 `!reset && !fetch_redirect_valid` 控制，新请求创建由 `!reset` 控制（含重定向同周期取指）。LSU 的 `disp_valid && !squash_valid` 通过五组 `dispatch_capture` 分别驱动 Store 标志/ROB tag、Load 标志/ROB tag/pdst 捕获；分组为组合缓冲，不改变分配事件或流水周期。
 
-fetch 在 reset 或重定向边沿清空槽状态、指针、计数和输出保持有效位。未被 I-cache 接受的首次请求保存在 offer 寄存器中，包括 count、PC、下一 PC 和逐路预测 metadata；直至接受，地址、generation、队列 ID 和 metadata 均保持不变。
+fetch 在 reset 边沿清空全部状态；在重定向边沿重置 `head_q`/`output_held`/`offer_valid` 并写入新 `fetch_gen`，同时保留当周期创建的新槽状态。未被 I-cache 接受的非重定向请求保存在 offer 寄存器中，包括 count、PC、下一 PC 和逐路预测 metadata；直至接受，地址、generation、队列 ID 和 metadata 均保持不变。
 
 取指队列 metadata SRAM 保存 `{pc[32], pred_npc[32], taken[1]}`，instruction SRAM 保存 32 位指令；按 `slot % FETCH_WIDTH` 分 bank，连续两项和回绕分别落入不同写口，每个读口按队头槽号选择 bank。有效状态留在寄存器中，所有存活项属于当前 generation，metadata 仅在 `create_fire` 写入并占用对应槽。I-cache 请求携带首槽 ID 与 count，响应携带连续的 count 条指令，lane 0 位于低位；请求不会跨行，miss 仍按单字编号 refill，命中一次 SRAM 读取后选出一条或两条。标签按 way 放入 payload SRAM，最近写入旁路覆盖写周期无效读输出。取指重定向不撤销物理 refill，fetch 按 generation 忽略旧逻辑响应。D-cache 为 write-back/write-allocate：脏替换先写回再 refill；支持 refill 期间其他已缓存行及当前行已返回字的 Load 命中，冲突请求保持/重试。Store 命中可连续流水，mask 只修改相应字节。
 
-D-cache 缺失以请求字为起点，按行内下标回绕发送整行读请求；请求字从 AXI 返回的当周期直接输出原 Load 响应，其余字继续填充；响应优先于 hit-under-miss 完成，后者在冲突时保持。默认数据缓存容量为 16KiB，双路组相联，每行 128 字节，容量和路数独立配置。双路时采用 LRU，普通 Load/Store 命中、miss 期间其他缓存行命中以及 refill 安装均更新下一替换路；单路和四路保持轮转替换。外部读事务由取指填充或数据缺失触发，数据通道不访问相邻缓存行。
+D-cache 缺失以请求字为起点，按行内下标回绕发送整行读请求；请求字从 AXI 返回的当周期直接输出原 Load 响应，其余字继续填充；响应优先于 hit-under-miss 完成，后者在冲突时保持。`wb_outstanding` 跟踪在途回写字数：缺失进入 `WRITEBACK` 前若无先前在途回写，写回末字发出后直接转入 `REFILL`，否则经 `WRITE_WAIT` 等待回写排空后再 refill，保证一致性。默认数据缓存容量为 16KiB，双路组相联，每行 128 字节，容量和路数独立配置。双路时采用 LRU，普通 Load/Store 命中、miss 期间其他缓存行命中以及 refill 安装均更新下一替换路；单路和四路保持轮转替换。外部读事务由取指填充或数据缺失触发，数据通道不访问相邻缓存行。
 
-数据字 bank 的地址选择独立于当周期请求接受信号：写入字、部分 probe 后的 victim 重读和 MMIO 扫描使用保存地址，其余 bank 预选当前 lookup 地址；原有读写使能决定是否访问 SRAM。Store 与下一次 probe 重叠时，写入字访问旧请求的 set，其他被读取的字访问新请求的 set。
+数据字 bank 的地址选择独立于当周期请求接受信号：写入字和部分 probe 后的 victim 重读使用保存地址，其余 bank 预选当前 lookup 地址；原有读写使能决定是否访问 SRAM。Store 与下一次 probe 重叠时，写入字访问旧请求的 set，其他被读取的字访问新请求的 set。
 
-RAM 地址范围为 `0x00000000..0x0fffffff`，按 little-endian 访问。非 RAM Load 返回零，不发外部读；非 RAM Store 进入 I/O 路径，D-cache 先排空脏数据，再发送写事务。I/O drain 的每行最后一字被桥接收后即清除 dirty 并继续扫描下一行；`flush_outstanding` 跨行统计已接收但未应答的回写。只有所有脏行发送完成且 outstanding 归零，才进入 I/O 发送。普通脏替换仍等待该行所有应答后 refill。官方模拟器使用 `SW 0x80000000` 作为程序结果/退出写，结果完成需经过外部写响应；不加入 CSR、中断、异常或 MMU 接口。
+RAM 地址范围为 `0x00000000..0x0fffffff`，按 little-endian 访问。非 RAM Load 返回零，不发外部读；非 RAM Store 进入 `IO_SEND`，等待在途回写 `wb_outstanding` 归零后发送写事务，并在 `IO_WAIT` 收到外部写响应后退休。官方模拟器使用 `SW 0x80000000` 作为程序结果/退出写，结果完成需经过外部写响应；不加入 CSR、中断、异常或 MMU 接口。
 
 顶层外部端口保持原协议，方向相对 CPU：
 

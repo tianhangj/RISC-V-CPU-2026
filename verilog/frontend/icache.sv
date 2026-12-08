@@ -131,8 +131,9 @@ module icache #(
                 victim_way = WAY_WIDTH'(way);
             end
         end
-        ic_req_ready = !reset && !fetch_redirect_valid && !write_line && req_addr[31:28] == 0 &&
-            (hit_found || !fill_busy || (same_fill && !fill_installed && !waiter_valid));
+        ic_req_ready = !reset && !write_line && req_addr[31:28] == 0 &&
+            (hit_found || !fill_busy ||
+             (same_fill && !fill_installed && (!waiter_valid || fetch_redirect_valid)));
         rsp_insts = 0;
         for (int lane=0; lane<FETCH_WIDTH; lane=lane+1) begin
             if (hit_pending && lane < hit_count_q)
@@ -173,6 +174,7 @@ module icache #(
             sent_count <= 0;
             received_count <= 0;
         end else begin
+            if (fetch_redirect_valid) waiter_valid <= 0;
             hit_pending <= hit_fire;
             if (hit_fire) begin
                 hit_way_q <= hit_way;
@@ -205,13 +207,9 @@ module icache #(
                 fill_installed <= 1;
                 line_valid[int'(fill_set)*ICACHE_WAYS+int'(fill_way)] <= 1;
             end
-            if (fill_busy && fill_installed && (!waiter_valid || !hit_pending)) begin
+            if (fill_busy && fill_installed && (!waiter_valid || fetch_redirect_valid || !hit_pending)) begin
                 fill_busy <= 0;
-                waiter_valid <= 0;
-            end
-            if (fetch_redirect_valid) begin
-                hit_pending <= 0;
-                waiter_valid <= 0;
+                if (!(request_fire && !hit_found)) waiter_valid <= 0;
             end
         end
     end

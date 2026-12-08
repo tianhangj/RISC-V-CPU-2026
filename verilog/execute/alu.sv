@@ -25,8 +25,9 @@ module alu #(
     localparam integer ALU_EXEC_BITS = TAG_BITS + CIDW + 6 + PW + 128;
     localparam integer RESULT_BITS = TAG_BITS + PW + 32;
     localparam integer RESOLVE_BITS = TAG_BITS + CIDW + 98;
-    logic occupied;
+    logic occupied, resolve_q;
     logic [RESULT_BITS-1:0] result_q;
+    logic [RESOLVE_BITS-1:0] resolve_payload_q;
     wire [TAG_BITS-1:0] in_rob = exec_payload[ALU_EXEC_BITS-1 -: TAG_BITS];
     wire [CIDW-1:0] in_cp = exec_payload[ALU_EXEC_BITS-TAG_BITS-1 -: CIDW];
     wire [5:0] in_op = exec_payload[128+PW+5 -: 6];
@@ -104,22 +105,26 @@ module alu #(
     end
 
     assign exec_ready = !occupied || result_ready;
-    // Results register at EX; each branch resolves once from the RR preview.
+    // Register both ALU result and branch resolution at EX/MEM so branch
+    // recovery starts from flip-flops instead of forwarding + compare logic.
     assign result_valid = occupied;
     assign result_payload = result_q;
-    assign resolve_valid = resolve_exec_valid && control_flow && !reset;
-    assign resolve_payload =
-        {in_rob, in_cp, in_pc, (in_op>=5 && in_op<=10), taken, target, next_pc};
+    assign resolve_valid = resolve_q;
+    assign resolve_payload = resolve_payload_q;
 
     always_ff @(posedge clock) begin
         if (reset) begin
             occupied <= 0;
+            resolve_q <= 0;
         end else begin
             if (occupied && (result_ready || held_young)) occupied <= 0;
             if (exec_valid && exec_ready && !incoming_young) begin
                 occupied <= 1;
                 result_q <= {in_rob, in_pdst, value};
             end
+            resolve_q <= resolve_exec_valid && control_flow && !incoming_young;
+            if (resolve_exec_valid && control_flow && !incoming_young)
+                resolve_payload_q <= {in_rob, in_cp, in_pc, (in_op>=5 && in_op<=10), taken, target, next_pc};
         end
     end
 endmodule

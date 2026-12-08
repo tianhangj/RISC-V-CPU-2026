@@ -23,7 +23,7 @@ module branch_predictor #(
     logic [31:0] btb_target [0:BTB_ENTRIES-1];
     logic btb_conditional [0:BTB_ENTRIES-1];
     reg [1:0] local_history [0:BTB_ENTRIES-1];
-    logic [1:0] bht [0:BHT_ENTRIES-1];
+    logic [2:0] bht [0:BHT_ENTRIES-1];
     wire [BIW-1:0] train_bi=train_payload[36 +: BIW];
     wire [HIW-1:0] train_hi=(train_payload[36 +: HIW] << 2) | HIW'(local_history[train_bi]);
     localparam integer COUNTER_GROUPS=(BHT_ENTRIES+7)/8;
@@ -54,7 +54,7 @@ module branch_predictor #(
         logic direction;
         logic [31:0] target;
         for (genvar entry = 0; entry < BHT_ENTRIES; entry = entry+1) begin : g_counter_read
-            assign counter_taken[entry] = (hi == HIW'(entry)) && bht[entry][1];
+            assign counter_taken[entry] = (hi == HIW'(entry)) && bht[entry][2];
         end
         always_comb begin
             direction = |counter_taken;
@@ -119,18 +119,18 @@ module branch_predictor #(
     end
 
     for (genvar entry = 0; entry < BHT_ENTRIES; entry = entry+1) begin : g_bht
-        logic [1:0] next_counter;
+        logic [2:0] next_counter;
         always_comb begin
             next_counter = bht[entry];
             if (counter_train[(entry/8)*TRAIN_BITS] &&
                     counter_train[(entry/8)*TRAIN_BITS+2 +: HIW]==HIW'(entry)) begin
                     if (counter_train[(entry/8)*TRAIN_BITS+1]) begin
-                        if (next_counter != 2'b11) next_counter = next_counter+2'd1;
-                    end else if (next_counter != 2'b00) next_counter = next_counter-2'd1;
+                        if (next_counter != 3'b111) next_counter = next_counter+3'd1;
+                    end else if (next_counter != 3'b000) next_counter = next_counter-3'd1;
                 end
         end
         always_ff @(posedge clock) begin
-            if (reset) bht[entry] <= 2'b01;
+            if (reset) bht[entry] <= 3'b011;
             else bht[entry] <= next_counter;
         end
     end

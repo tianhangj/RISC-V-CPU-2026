@@ -28,7 +28,7 @@ module iq_alu #(
         .clock, .reset, .squash_valid, .squash_tag, .rob_head,
         .disp_valid, .disp_prepare, .disp_uop, .disp_src1_ready, .disp_src2_ready,
         .wake_valid, .wake_pdst, .has_free(alu_iq_has_free),
-        .cand_valid(cand_valid), .cand_src2_ready(), .cand_uop(cand_uop),
+        .cand_valid(cand_valid), .cand_uop(cand_uop),
         .cand_take(cand_take));
 
 endmodule
