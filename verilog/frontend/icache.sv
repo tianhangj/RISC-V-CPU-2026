@@ -1,9 +1,9 @@
 module icache #(
-    parameter integer FETCH_WIDTH = 1,
+    parameter integer FETCH_WIDTH = 2,
     parameter integer FETCH_QUEUE_DEPTH = 16,
-    parameter integer ICACHE_SIZE_BYTES = 1024,
-    parameter integer ICACHE_WAYS = 2,
-    parameter integer ICACHE_LINE_BYTES = 32,
+    parameter integer ICACHE_SIZE_BYTES = 2048,
+    parameter integer ICACHE_WAYS = 1,
+    parameter integer ICACHE_LINE_BYTES = 64,
     parameter integer GEN_WIDTH = 16
 ) (
     input logic clock, reset,

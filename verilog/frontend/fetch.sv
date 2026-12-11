@@ -1,8 +1,8 @@
 module fetch #(
-    parameter integer FETCH_WIDTH = 1,
+    parameter integer FETCH_WIDTH = 2,
     parameter integer FETCH_QUEUE_DEPTH = 16,
     parameter integer IFETCH_OUTSTANDING = 8,
-    parameter integer ICACHE_LINE_BYTES = 32,
+    parameter integer ICACHE_LINE_BYTES = 64,
     parameter integer GEN_WIDTH = 16,
     parameter [31:0] RESET_PC = 32'h00000000
 ) (

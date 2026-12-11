@@ -1,10 +1,10 @@
 module lsu #(
     parameter integer FORWARD_WIDTH = 3,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
-    parameter integer LQ_DEPTH = 4,
-    parameter integer SQ_DEPTH = 8,
-    parameter integer LOAD_OUTSTANDING = 4,
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer LQ_DEPTH = 12,
+    parameter integer SQ_DEPTH = 16,
+    parameter integer LOAD_OUTSTANDING = 12,
     parameter integer GEN_WIDTH = 16
 ) (
     input logic clock, reset, squash_valid,

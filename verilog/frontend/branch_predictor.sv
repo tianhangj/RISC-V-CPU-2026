@@ -1,8 +1,8 @@
 module branch_predictor #(
-    parameter integer LOOKUP_WIDTH = 1,
+    parameter integer LOOKUP_WIDTH = 2,
     parameter integer BP_ENABLE = 1,
-    parameter integer BTB_ENTRIES = 32,
-    parameter integer BHT_ENTRIES = 256
+    parameter integer BTB_ENTRIES = 128,
+    parameter integer BHT_ENTRIES = 512
 ) (
     input logic clock, reset,
     input logic [31:0] lookup_pc,

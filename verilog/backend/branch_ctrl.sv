@@ -1,6 +1,6 @@
 module branch_ctrl #(
-    parameter integer ROB_DEPTH = 32,
-    parameter integer CHECKPOINT_DEPTH = 4,
+    parameter integer ROB_DEPTH = 64,
+    parameter integer CHECKPOINT_DEPTH = 8,
     parameter integer GEN_WIDTH = 16
 ) (
     input logic clock, reset,

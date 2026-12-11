@@ -1,9 +1,9 @@
 module iq_core #(
     parameter integer WAKE_WIDTH = 4,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
     parameter integer DEPTH = 16,
-    parameter integer UOP_BITS = 95,
+    parameter integer UOP_BITS = 100,
     parameter integer SRC2_LSB = 64,
     parameter integer MEM_QUEUE = 0,
     parameter integer STORE_OP_LSB = SRC2_LSB+2*PW

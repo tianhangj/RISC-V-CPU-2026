@@ -1,9 +1,9 @@
 module iq_alu #(
     parameter integer WAKE_WIDTH = 4,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
-    parameter integer IQ_ALU_DEPTH = 7,
-    parameter integer CHECKPOINT_DEPTH = 4
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer IQ_ALU_DEPTH = 10,
+    parameter integer CHECKPOINT_DEPTH = 8
 ) (
     input logic clock, reset, squash_valid,
     input logic [TAG_BITS-1:0] squash_tag,

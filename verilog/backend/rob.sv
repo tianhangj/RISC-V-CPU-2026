@@ -1,10 +1,10 @@
 module rob #(
-    parameter integer DISPATCH_WIDTH = 1,
-    parameter integer WB_WIDTH = 2,
+    parameter integer DISPATCH_WIDTH = 2,
+    parameter integer WB_WIDTH = 3,
     parameter integer COMMIT_WIDTH = 2,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
-    parameter integer SQ_DEPTH = 8
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer SQ_DEPTH = 16
 ) (
     input logic clock, reset,
     input logic squash_valid,

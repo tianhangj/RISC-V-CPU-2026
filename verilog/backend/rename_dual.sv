@@ -2,14 +2,14 @@
 // The frontend feeds a skid queue. Packets are ordered
 // prefixes; a branch or frontend correction always terminates a packet.
 module rename_dual #(
-    parameter integer DECODE_WIDTH = 1,
+    parameter integer DECODE_WIDTH = 2,
     parameter integer WAKE_WIDTH = 3,
     parameter integer COMMIT_WIDTH = 2,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 56,
-    parameter integer LQ_DEPTH = 8,
-    parameter integer SQ_DEPTH = 8,
-    parameter integer CHECKPOINT_DEPTH = 4
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer LQ_DEPTH = 12,
+    parameter integer SQ_DEPTH = 16,
+    parameter integer CHECKPOINT_DEPTH = 8
 ) (
     input wire clock, reset, squash_valid,
     input wire [CIDW-1:0] restore_cp_id,

@@ -1,13 +1,13 @@
 module rename #(
     parameter integer WAKE_WIDTH = 3,
     parameter integer COMMIT_WIDTH = 2,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
-    parameter integer IQ_ALU_DEPTH = 7,
-    parameter integer IQ_MEM_DEPTH = 4,
-    parameter integer LQ_DEPTH = 4,
-    parameter integer SQ_DEPTH = 8,
-    parameter integer CHECKPOINT_DEPTH = 4
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer IQ_ALU_DEPTH = 10,
+    parameter integer IQ_MEM_DEPTH = 8,
+    parameter integer LQ_DEPTH = 12,
+    parameter integer SQ_DEPTH = 16,
+    parameter integer CHECKPOINT_DEPTH = 8
 ) (
     input logic clock, reset, squash_valid,
     input logic [CIDW-1:0] restore_cp_id,

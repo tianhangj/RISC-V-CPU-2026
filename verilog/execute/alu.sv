@@ -1,7 +1,7 @@
 module alu #(
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48,
-    parameter integer CHECKPOINT_DEPTH = 4
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80,
+    parameter integer CHECKPOINT_DEPTH = 8
 ) (
     input logic clock, reset,
     input logic squash_valid,

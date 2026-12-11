@@ -1,6 +1,6 @@
 module mul_div #(
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80
 ) (
     input logic clock, reset,
     input logic squash_valid,

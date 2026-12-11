@@ -1,7 +1,7 @@
 module prf #(
     parameter integer READ_PORTS = 2,
-    parameter integer WB_WIDTH = 2,
-    parameter integer PRF_SIZE = 48
+    parameter integer WB_WIDTH = 3,
+    parameter integer PRF_SIZE = 80
 ) (
     input logic clock, reset,
     input logic [READ_PORTS*PW-1:0] rd_addr,

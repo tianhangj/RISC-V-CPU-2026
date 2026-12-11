@@ -3,8 +3,8 @@
 module dcache #(
     parameter integer SIZE_BYTES = 16384,
     parameter integer WAYS = 2,
-    parameter integer LINE_BYTES = 64,
-    parameter integer LQ_DEPTH = 4,
+    parameter integer LINE_BYTES = 128,
+    parameter integer LQ_DEPTH = 12,
     parameter integer GEN_WIDTH = 16
 ) (
     input wire clock, reset,

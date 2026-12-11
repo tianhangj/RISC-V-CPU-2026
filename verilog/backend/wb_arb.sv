@@ -1,8 +1,8 @@
 module wb_arb #(
-    parameter integer WB_WIDTH = 2,
+    parameter integer WB_WIDTH = 3,
     parameter integer EXTRA_ALU = 0,
-    parameter integer ROB_DEPTH = 32,
-    parameter integer PRF_SIZE = 48
+    parameter integer ROB_DEPTH = 64,
+    parameter integer PRF_SIZE = 80
 ) (
     input logic clock, reset,
     input logic squash_valid,

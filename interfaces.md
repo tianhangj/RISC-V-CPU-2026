@@ -55,6 +55,8 @@
 
 非法顶层组合在 elaboration/仿真初始化时报错。合法组合不会产生这些检查的硬件。表中范围表达结构约束；组合的实际面积和仿真成本随容量增长。
 
+子模块独立例化时，分派相关宽度、写回宽度、队列容量、缓存配置和预测表容量使用上表中对应参数的默认值。前端的 `FETCH_WIDTH`、`LOOKUP_WIDTH` 和 `DECODE_WIDTH`，以及 `rename_dual.DECODE_WIDTH` 均对应 `DISPATCH_WIDTH`；`dcache` 的 `SIZE_BYTES`、`WAYS` 和 `LINE_BYTES` 对应上表中的 `DCACHE_*` 参数。整机例化通过 `#(...)` 传递当前配置，独立例化需要其他配置时可显式覆盖参数。`iq_core` 的默认 payload 宽度为 100 位，对应默认算术队列格式，算术和访存队列各自传入实际格式与容量。
+
 `word_adder` 使用 32 位加法并接收 1 位 `carry_in`，输出低 32 位；`word_compare` 输出无符号小于与相等；`pc_increment.WORDS` 指定 PC 增加的 4 字节字数。三者均为组合逻辑，使用标准运算符，由综合器映射。
 
 两个宽度独立支持 `(1,1)`、`(1,2)`、`(2,1)`、`(2,2)`、`(2,3)`。取指、I-cache 响应与组合 decode 宽度跟随 `DISPATCH_WIDTH`，各通道 count 宽度为 `DCW=ceil(log2(DISPATCH_WIDTH+1))`。有效包是从 lane 0 开始的连续前缀，双宽时 count 为 1 或 2；预测跳转和缓存行末尾截断取指包。

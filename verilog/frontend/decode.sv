@@ -1,5 +1,5 @@
 module decode #(
-    parameter integer DECODE_WIDTH = 1
+    parameter integer DECODE_WIDTH = 2
 ) (
     input logic fetch_valid,
     output logic fetch_ready,
