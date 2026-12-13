@@ -38,8 +38,8 @@ module axi_bridge #(
     input logic bvalid,
     output logic bready
 );
-    localparam integer IF_REQ_BITS = GEN_WIDTH + IF_ID_WIDTH + 32;
-    localparam integer IF_RSP_BITS = GEN_WIDTH + IF_ID_WIDTH + 32;
+    localparam integer IF_REQ_BITS = IF_ID_WIDTH + 32;
+    localparam integer IF_RSP_BITS = IF_ID_WIDTH + 32;
     localparam integer LD_REQ_BITS = GEN_WIDTH + LD_ID_WIDTH + 32;
     localparam integer LD_RSP_BITS = GEN_WIDTH + LD_ID_WIDTH + 32;
     localparam integer WRITE_REQ_BITS = 68;
@@ -65,7 +65,7 @@ module axi_bridge #(
     wire [31:0] accepted_address=accept_load?ld_req_payload[31:0]:if_req_payload[31:0];
     wire [META_BITS-1:0] accepted_meta=accept_load?
         {ld_req_payload[32+LD_ID_WIDTH +: GEN_WIDTH],MIDW'(ld_req_payload[32 +: LD_ID_WIDTH]),1'b1}:
-        {if_req_payload[32+IF_ID_WIDTH +: GEN_WIDTH],MIDW'(if_req_payload[32 +: IF_ID_WIDTH]),1'b0};
+        { {GEN_WIDTH{1'b0}},MIDW'(if_req_payload[32 +: IF_ID_WIDTH]),1'b0};
     wire [META_BITS-1:0] response_meta;
     wire [2*WRITE_REQ_BITS-1:0] write_ports;
     payload_ram #(.DEPTH(AXI_RD_OUTSTANDING), .WIDTH(32)) read_addresses (
@@ -95,7 +95,7 @@ module axi_bridge #(
     assign rready = sent_q != 0;
     assign if_rsp_valid = r_fire && !response_meta[0];
     assign ld_rsp_valid = r_fire && response_meta[0];
-    assign if_rsp_payload = {response_meta[META_BITS-1 -: GEN_WIDTH], response_meta[1 +: IF_ID_WIDTH], rdata};
+    assign if_rsp_payload = {response_meta[1 +: IF_ID_WIDTH], rdata};
     assign ld_rsp_payload = {response_meta[META_BITS-1 -: GEN_WIDTH], response_meta[1 +: LD_ID_WIDTH], rdata};
     assign st_req_ready = write_count < AXI_WR_OUTSTANDING;
     assign awaddr = write_ports[WRITE_REQ_BITS-1 -: 32];

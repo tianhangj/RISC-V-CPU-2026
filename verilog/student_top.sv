@@ -132,7 +132,7 @@ module student_top #(
     localparam integer RESOLVE_BITS = RW + CIDW + 98;
     localparam integer BP_TRAIN_BITS = 66;
     localparam integer IF_ID_WIDTH = $clog2(ICACHE_LINE_BYTES/4);
-    localparam integer IF_REQ_BITS = GEN_WIDTH + IF_ID_WIDTH + 32;
+    localparam integer IF_REQ_BITS = IF_ID_WIDTH + 32;
     localparam integer IC_REQ_BITS = GEN_WIDTH + FIDW + DCW + 32;
     localparam integer IC_RSP_BITS = GEN_WIDTH + FIDW + DCW + 32*DISPATCH_WIDTH;
     localparam integer LD_REQ_BITS = GEN_WIDTH + LIDW + 32;

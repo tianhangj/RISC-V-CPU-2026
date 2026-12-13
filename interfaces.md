@@ -132,7 +132,7 @@ ALU 结果寄存后参与 MEM 阶段完成仲裁，乘除法和访存具有各�
 - clock 上升沿更新状态，reset 为高有效同步复位。有效位复位后，未初始化的无效 payload 不可作为有效事务使用。
 - 多路扁平总线的第 0 路位于最低位：`payload[lane*BITS +: BITS]`。提交路由从最老到较新排列。
 - ROB tag 是环形下标；年龄为固定 `RW` 位的 `tag - rob_head`。squash 保留触发分支及更老指令，丢弃严格更年轻的指令。
-- 请求身份用 `{generation, id}`；generation 不是外部 AXI ID。缓存 refill 和桥内队列保存原请求身份，返回时原样携带。
+- fetch 与 I-cache 之间的取指请求、LSU 与 D-cache 之间的 Load 请求用 `{generation, id}` 标识，响应原样携带。generation 不是外部 AXI ID。桥内读队列为 Load 保存 generation 和字编号，为取指保存字编号。
 
 记 `W(n)=max(1,ceil(log2(n)))`：`RW=W(ROB_DEPTH)`、`PW=W(PRF_SIZE)`、`LIDW=W(LQ_DEPTH)`、`SIDW=W(SQ_DEPTH)`、`FIDW=W(FETCH_QUEUE_DEPTH)`、`CIDW=W(CHECKPOINT_DEPTH)`、`MIDW=max(LIDW,SIDW)`、`G=GEN_WIDTH`。ROB、outstanding 和已提交 Store FIFO 的计数宽度为 `ceil(log2(DEPTH+1))`。IQ/LQ/SQ/检查点对 rename 提供 1 位 `alu_iq_has_free`、`mem_iq_has_free`、`lq_has_free`、`sq_has_free`、`cp_has_free`；1 表示至少一个当前无效项，不能解释为精确空项数量。`iq_core` 对 wrapper 的对应输出为 `has_free`，不将当周期释放计入当前空位。`IFID=log2(ICACHE_LINE_BYTES/4)`，`DCID=log2(DCACHE_LINE_BYTES/4)`。
 
@@ -157,7 +157,7 @@ ALU 结果寄存后参与 MEM 阶段完成仲裁，乘除法和访存具有各�
 | register commit | `old_pdst[PW]` | `PW` | 7 |
 | fetch → I-cache | `generation[G], fetch_id[FIDW], count[DCW], addr[32]` | `G+FIDW+DCW+32` | 54 |
 | I-cache → fetch | `generation[G], fetch_id[FIDW], count[DCW], inst[32*DISPATCH_WIDTH]` | `G+FIDW+DCW+32*DISPATCH_WIDTH` | 86 |
-| I-cache ↔ AXI bridge | `generation[G], word_id[IFID], addr/data[32]` | `G+IFID+32` | 52 |
+| I-cache ↔ AXI bridge | `word_id[IFID], addr/data[32]` | `IFID+32` | 36 |
 | LSU ↔ D-cache load | `generation[G], lq_id[LIDW], addr/data[32]` | `G+LIDW+32` | 52 |
 | D-cache ↔ AXI bridge load | `generation[G], word_id[DCID], addr/data[32]` | `G+DCID+32` | 53 |
 | Store / writeback | `addr[32], data[32], strb[4]` | 68 | 68 |
@@ -230,7 +230,7 @@ LQ 返回匹配同时要求 entry 有效、等待响应状态、ID、generation 
 
 I-cache 响应预览保持已捕获的 request generation，不由同周期 redirect 屏蔽；fetch 的对外有效握手与响应消费由 `running = !reset && !fetch_redirect_valid` 屏蔽。重定向周期（`fetch_redirect_valid=1`）上，fetch 直接以重定向 PC 和新 generation 向 I-cache 发起顺序取指（`lookup_pc` 保持为 `next_pc`，该周期不经预测器、`pred_taken` 视为 0），在边沿清空旧队列项的同时记录新发射槽并推进 `next_pc`；I-cache 允许接收该重定向请求并先清除旧 `waiter_valid` 再登记新请求，从而省去一拍重定向空泡。
 
-I-cache 首次 miss 的地址、set/way、generation、计数与有效状态通过八组 `fill_capture` 缓冲分别捕获；使能仍是 `request_fire && !hit_found && !fill_busy`，不增加寄存级或改变请求/响应周期。分组限制分支恢复控制到取指请求寄存器的扇出。
+I-cache 首次 miss 的地址、set/way、发送计数与有效状态通过七组 `fill_capture` 缓冲分别捕获，使能为 `request_fire && !hit_found && !fill_busy`。分组限制分支恢复控制到取指请求寄存器的扇出。I-cache 一次只填充一行，从首次 miss 的起始字开始，按行内字编号递增并回绕（Critical Word First）。回包按序写入 `fill_data` 并逐字置位 `word_valid`。等待请求所需的一条或两条指令收齐后，下一拍即可响应（Early Restart），与命中响应冲突时命中优先。响应同拍可接收新的同一行请求。后台回填继续，收到起始字的前一个字后下一拍安装整行。
 
 fetch 正常从队头的连续 ready 前缀输出，匹配响应可旁路 instruction SRAM。首次输出回压时保存整包及 count，直到握手或重定向，避免等待期间返回新指令改变已提供的包。
 
