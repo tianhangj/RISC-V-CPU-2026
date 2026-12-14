@@ -1,5 +1,4 @@
-// Always-read SRAM words with one bypass after each selected read. Queue
-// ownership/validity stays with the caller; no payload reset is required.
+// 始终支持写入，组合读的 SRAM，支持多个读口
 module payload_ram #(
     parameter integer DEPTH = 16, // 存储单位的数量
     parameter integer WIDTH = 32, // WIDTH 为读取单位，大小字节
