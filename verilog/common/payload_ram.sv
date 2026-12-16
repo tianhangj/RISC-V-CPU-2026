@@ -45,7 +45,7 @@ module payload_ram #(
             .en(1'b1), // 总是启用
             .we(!reset && write_valid && write_addr==IW'(slot)),
             .wmask(1'b1),
-            .addr(1'    b0),
+            .addr(1'b0),
             .wdata(distributed_data[(slot/2)*WIDTH +: WIDTH]),
             .rdata(words[slot*WIDTH +: WIDTH]));
     end
