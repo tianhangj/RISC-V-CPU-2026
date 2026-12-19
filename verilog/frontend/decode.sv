@@ -4,16 +4,32 @@ module decode #(
     input logic fetch_valid,
     output logic fetch_ready,
     input logic [DCW-1:0] fetch_count,
+    /*
+     * 单条 fetch_packet[95:0]：取指数据包
+     * pc      [95:64]：当前指令地址
+     * inst    [63:32]：原始 RISC-V 指令
+     * pred_npc[31: 0]：预测的下一条指令地址
+     */
     input logic [DECODE_WIDTH*FETCH_BITS-1:0] fetch_packet,
     output logic decode_valid,
     input logic decode_ready,
     output logic [DCW-1:0] decode_count,
+    /*
+     * 单条 decode_uop[116:0]：译码后的微操作
+     * pc      [116:85]：当前指令地址
+     * pred_npc[ 84:53]：预测的下一条指令地址
+     * op      [ 52:47]：内部操作编号
+     * rs1     [ 46:42]：第一个源逻辑寄存器
+     * rs2     [ 41:37]：第二个源逻辑寄存器
+     * rd      [ 36:32]：目的逻辑寄存器
+     * imm     [ 31: 0]：扩展后的立即数
+     */
     output logic [DECODE_WIDTH*DECODE_BITS-1:0] decode_uop
 );
     localparam integer DCW = $clog2(DECODE_WIDTH+1);
     localparam integer FETCH_BITS = 96;
     localparam integer DECODE_BITS = 117;
-    assign decode_valid = fetch_valid;
+    assign decode_valid = fetch_valid; // 组合模块
     assign fetch_ready = decode_ready;
     assign decode_count = fetch_count;
 
@@ -38,7 +54,7 @@ module decode #(
             rs2 = 0;
             rd = 0;
             imm = 0;
-            case (inst[6:0])
+            case (inst[6:0]) // opcode
                 7'b0110111: begin op = 1; rd = rd_field; imm = {inst[31:12], 12'b0}; end
                 7'b0010111: begin op = 2; rd = rd_field; imm = {inst[31:12], 12'b0}; end
                 7'b1101111: begin op = 3; rd = rd_field; imm = imm_j; end

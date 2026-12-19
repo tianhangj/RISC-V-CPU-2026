@@ -1,15 +1,24 @@
 module branch_predictor #(
     parameter integer LOOKUP_WIDTH = 2,
     parameter integer BP_ENABLE = 1,
+    // 128 项 BTB，存储 2 bit local history
     parameter integer BTB_ENTRIES = 128,
+    // 3 bit 饱和计数器 BHT
     parameter integer BHT_ENTRIES = 512
 ) (
     input logic clock, reset,
     input logic [31:0] lookup_pc,
     output wire [LOOKUP_WIDTH-1:0] pred_taken,
     output wire [32*LOOKUP_WIDTH-1:0] pred_npc,
-    // Events are packed in increasing ROB age by branch_ctrl.
+
     input logic train_valid,
+    /*
+     * train_payload[65:0]：分支预测器训练信息
+     * pc          [65:34]：分支指令的 PC
+     * conditional [33:33]：是否为条件分支
+     * taken       [32:32]：实际是否跳转
+     * target      [31: 0]：用于更新 BTB 的目标地址
+     */
     input logic [BP_TRAIN_BITS-1:0] train_payload
 );
     localparam integer BP_TRAIN_BITS = 66;
@@ -18,16 +27,23 @@ module branch_predictor #(
     localparam integer BTAG = 30-BIW;
     reg last_train_valid;
     reg [BP_TRAIN_BITS-1:0] last_train_payload;
+    // btb 数据：{valid, tag, target, conditional, local_history}
     logic btb_valid [0:BTB_ENTRIES-1];
     logic [BTAG-1:0] btb_tag [0:BTB_ENTRIES-1];
     logic [31:0] btb_target [0:BTB_ENTRIES-1];
     logic btb_conditional [0:BTB_ENTRIES-1];
     reg [1:0] local_history [0:BTB_ENTRIES-1];
+
+    // 3 bit 饱和计数器
     logic [2:0] bht [0:BHT_ENTRIES-1];
+
+    // BTB 训练下标
     wire [BIW-1:0] train_bi=train_payload[36 +: BIW];
+    // BTH 训练下标，w/ 2bit local history
     wire [HIW-1:0] train_hi=(train_payload[36 +: HIW] << 2) | HIW'(local_history[train_bi]);
     localparam integer COUNTER_GROUPS=(BHT_ENTRIES+7)/8;
     localparam integer TRAIN_BITS=2+HIW;
+
     wire [COUNTER_GROUPS*TRAIN_BITS-1:0] counter_train;
     begin : g_train_distribution
         (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(TRAIN_BITS), .BRANCHES(COUNTER_GROUPS)) distribute(
