@@ -1,5 +1,12 @@
 // Blocking, set-associative write-back cache. Load hits accept one word per cycle;
 // a miss transfers a complete line through the pipelined AXI bridge.
+/* 两路组相连
+ * Write back
+ * Write allocate
+ * LRU 替换策略
+ * Critical Word First, Early Restart
+ * Hit under miss
+ */
 module dcache #(
     parameter integer SIZE_BYTES = 16384,
     parameter integer WAYS = 2,
@@ -10,17 +17,50 @@ module dcache #(
     input wire clock, reset,
     input wire ld_req_valid,
     output wire ld_req_ready,
+    /*
+     * ld_req_payload[51:0]：Load 请求
+     * gen [51:36]：请求代际编号
+     * id  [35:32]：Load Queue 中的下标
+     * addr[31: 0]：按 word 对齐的访存地址
+     */
     input wire [LD_BITS-1:0] ld_req_payload,
     output wire ld_rsp_valid,
+    /*
+     * ld_rsp_payload[51:0]：Load 响应
+     * gen [51:36]：原请求的代际编号
+     * id  [35:32]：原请求的 Load Queue 下标
+     * data[31: 0]：读取到的 32 位数据
+     */
     output wire [LD_BITS-1:0] ld_rsp_payload,
+
     input wire st_req_valid,
     output wire st_req_ready,
+    /*
+     * st_req_payload[67:0]：Store 请求
+     * addr[67:36]：按 word 对齐的写入地址
+     * data[35: 4]：要写入的 32 位数据
+     * mask[ 3: 0]：字节写入掩码
+     */
     input wire [67:0] st_req_payload,
-    output wire st_rsp_valid,
+    output wire st_rsp_valid, // 只返回 valid
+
+    // To axi_bridge
     output wire mem_ld_req_valid,
     input wire mem_ld_req_ready,
+    /*
+     * mem_ld_req_payload[52:0]：内存读取请求
+     * gen [52:37]：代际编号
+     * word[36:32]：缓存行内的 word 下标
+     * addr[31: 0]：内存读取地址
+     */
     output wire [MEM_LD_BITS-1:0] mem_ld_req_payload,
     input wire mem_ld_rsp_valid,
+    /*
+     * mem_ld_rsp_payload[52:0]：内存读取响应
+     * gen [52:37]：代际编号
+     * word[36:32]：缓存行内的 word 下标
+     * data[31: 0]：读取的数据
+     */
     input wire [MEM_LD_BITS-1:0] mem_ld_rsp_payload,
     output wire mem_st_req_valid,
     input wire mem_st_req_ready,
@@ -42,10 +82,19 @@ module dcache #(
     localparam integer TAG_W = 32 - OFFSET_W - INDEX_BITS;
     localparam integer LINE_BITS = LINE_BYTES * 8;
     localparam integer COUNT_W = $clog2(WORDS + 1);
-    localparam [3:0] IDLE = 0, VICTIM = 1, WRITEBACK = 2,
-        WRITE_WAIT = 3, REFILL = 4, INSTALL = 5,
-        IO_SEND = 7, IO_WAIT = 8, PROBE = 9;
+
+    localparam [3:0]
+        IDLE       = 0, // 等待 LSU 发来的请求
+        VICTIM     = 1, // 必要时额外读取被替换的完整缓存行
+        WRITEBACK  = 2, // 将被替换的脏缓存行逐 word 写回内存
+        WRITE_WAIT = 3, // 等待尚未完成的内存写入
+        REFILL     = 4, // 从内存读取新的缓存行
+        INSTALL    = 5, // 安装新缓存行的 Tag、Valid、Dirty
+        IO_SEND    = 7, // 直接发送非 RAM Store 请求
+        IO_WAIT    = 8, // 等待非 RAM Store 完成
+        PROBE      = 9; //  根据 SRAM 读出的 Tag 判断是否命中
     (* keep *) reg [3:0] state;
+
     reg probe_partial;
     reg [LINES-1:0] valid, dirty;
     reg [WAY_W-1:0] replace_way [0:SETS-1];

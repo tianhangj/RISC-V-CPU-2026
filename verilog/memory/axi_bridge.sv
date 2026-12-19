@@ -25,7 +25,7 @@ module axi_bridge #(
     input logic ld_req_valid,
     output logic ld_req_ready,
     /*
-     * ld_req_payload[53:0]：LSU 向 Bridge 发出的单 word 读请求
+     * ld_req_payload[53:0]: dcache 向 Bridge 发出的单 word 读请求
      * gen  [53:38]：Load 请求代际编号
      * id   [37:32]：Load Queue 表项下标
      * addr [31: 0]：按 4 字节对齐的访存地址
@@ -33,7 +33,7 @@ module axi_bridge #(
     input logic [LD_REQ_BITS-1:0] ld_req_payload,
     output logic ld_rsp_valid,
     /*
-     * ld_rsp_payload[53:0]：Bridge 返回给 LSU 的单 word 读响应
+     * ld_rsp_payload[53:0]：Bridge 返回给 dcache 的单 word 读响应
      * gen  [53:38]：原 Load 请求的代际编号
      * id   [37:32]：原 Load 请求的 Load Queue 表项下标
      * data [31: 0]：从外部内存读取的 32 位原始数据
@@ -43,13 +43,13 @@ module axi_bridge #(
     input logic st_req_valid,
     output logic st_req_ready,
     /*
-     * st_req_payload[67:0]：LSU 向 Bridge 发出的单 word 写请求
+     * st_req_payload[67:0]: dcache 向 Bridge 发出的单 word 写请求
      * addr [67:36]：按 4 字节对齐的写入地址
      * data [35: 4]：需要写入的 32 位数据
      * strb [ 3: 0]：4 个字节对应的写使能
      */
     input logic [WRITE_REQ_BITS-1:0] st_req_payload,
-    output logic st_rsp_valid, // 给 LSU 通知写事务完成
+    output logic st_rsp_valid, // 给 dcache 通知写事务完成
 
     // AXI4-Lite 接口
     // AR：读地址通道

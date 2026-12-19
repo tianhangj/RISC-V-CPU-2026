@@ -4,22 +4,34 @@ module branch_ctrl #(
     parameter integer GEN_WIDTH = 16
 ) (
     input logic clock, reset,
-    input logic [RW-1:0] rob_head,
-    output logic [GEN_WIDTH-1:0] current_gen,
-    output wire cp_has_free,
-    output logic [CIDW-1:0] cp_alloc_id,
+    input logic [RW-1:0] rob_head, // rob 队首下标
+    output logic [GEN_WIDTH-1:0] current_gen, // 当前取指代际编号
+
+    output wire cp_has_free, // 是否存在空闲 Checkpoint
+    output logic [CIDW-1:0] cp_alloc_id, // 推荐分配的 Checkpoint 编号
     input logic cp_alloc_valid,
+    /*
+     * cp_alloc_payload[40:0]：分支检查点分配请求
+     * cp_id   [40:38]：分配的 Checkpoint 编号
+     * rob_tag [37:32]：分支指令的 ROB 下标
+     * pred_npc[31: 0]：预测的下一条指令地址
+     */
     input logic [CP_ALLOC_BITS-1:0] cp_alloc_payload,
+    // 前端重定向接口
     input logic front_redirect_valid,
     input logic [31:0] front_redirect_pc,
+    // 分支执行结果接口
     input logic resolve_valid,
     input logic [RESOLVE_BITS-1:0] resolve_payload,
+    // 输出给分支预测器训练
     output logic train_valid,
     output logic [BP_TRAIN_BITS-1:0] train_payload,
+    // Checkpoint 释放与错误预测恢复接口
     output logic [CHECKPOINT_DEPTH-1:0] cp_release_mask,
     output logic squash_valid,
     output logic [TAG_BITS-1:0] squash_tag,
     output logic [CIDW-1:0] restore_cp_id,
+    // 给 fetch Fetch 重定向接口
     output logic fetch_redirect_valid,
     output logic [FETCH_REDIRECT_BITS-1:0] fetch_redirect_payload
 );
@@ -31,9 +43,12 @@ module branch_ctrl #(
     localparam integer BP_TRAIN_BITS = 66;
     localparam integer CP_ALLOC_BITS = CIDW + TAG_BITS + 32;
     localparam integer FETCH_REDIRECT_BITS = 32 + GEN_WIDTH;
+
+    // Checkpoint 的存储结构 {valid, tag, pred_npc}
     logic [CHECKPOINT_DEPTH-1:0] cp_valid;
     logic [TAG_BITS-1:0] cp_tag [0:CHECKPOINT_DEPTH-1];
     logic [31:0] cp_pred_npc [0:CHECKPOINT_DEPTH-1];
+    // 解析并验证分支执行结果
     wire [CIDW-1:0] resolve_cp = resolve_payload[98 +: CIDW];
     wire [TAG_BITS-1:0] resolve_tag = resolve_payload[98+CIDW +: TAG_BITS];
     wire [31:0] resolve_npc = resolve_payload[31:0];
@@ -45,6 +60,7 @@ module branch_ctrl #(
         age = tag - rob_head;
     endfunction
 
+    // 选择编号最小的空闲 Checkpoint
     assign cp_has_free = |(~cp_valid);
     always_comb begin
         cp_alloc_id = 0;
