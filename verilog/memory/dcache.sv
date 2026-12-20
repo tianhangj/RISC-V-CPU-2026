@@ -95,54 +95,53 @@ module dcache #(
         PROBE      = 9; //  根据 SRAM 读出的 Tag 判断是否命中
     (* keep *) reg [3:0] state;
 
-    reg probe_partial;
-    reg [LINES-1:0] valid, dirty;
+    reg [LINES-1:0] valid, dirty; // 每个缓存行的 valid 和 dirty
     reg [WAY_W-1:0] replace_way [0:SETS-1];
+
+    // 当前请求寄存器
     reg [31:0] request_addr, request_data;
     reg [3:0] request_mask;
     reg [GEN_WIDTH+LIDW-1:0] request_identity;
-    reg request_store, wb_had_prior;
+    reg request_store, probe_partial, store_pending;
+
+    // 写回与 Victim 寄存器
+    reg wb_had_prior;
     reg [5:0] wb_outstanding;
-    reg [SET_W-1:0] victim_set;
     reg [WAY_W-1:0] victim_way;
     reg [TAG_W-1:0] victim_tag;
     reg [LINE_BITS-1:0] victim_data;
-    reg [COUNT_W-1:0] sent_count, received_count;
-    reg store_pending;
-    reg [WORDS-1:0] refill_valid;
+    reg [COUNT_W-1:0] sent_count;
+    reg [WORD_W-1:0] received_count;
+
+    // 所有 way 的 Tag SRAM 和 Data SRAM 的读取结果
+    wire [WAYS*TAG_W-1:0] tag_rdata;
+    wire [WAYS*LINE_BITS-1:0] way_rdata;
+
+    // 当前请求的信息
+    wire [SET_W-1:0] request_set = SET_W'((request_addr >> OFFSET_W) & (SETS-1));
+    wire [WORD_W-1:0] request_word = request_addr[2 +: WORD_W];
+
+    // 从请求字开始按序回填，行内距离按 WORDS 回绕。
+    wire [WORD_W-1:0] response_word = mem_ld_rsp_payload[32 +: WORD_W];
+    wire refill_write = state == REFILL && mem_ld_rsp_valid;
+    wire critical_response = refill_write && received_count == 0 && !request_store;
     reg refill_hit_pending;
     reg [LD_BITS-1:0] refill_hit_response;
     wire [WORD_W-1:0] refill_load_word = ld_req_payload[2 +: WORD_W];
-    wire refill_load_ready = state==REFILL && refill_valid[refill_load_word] &&
-        (ld_req_payload[31:OFFSET_W]==request_addr[31:OFFSET_W]) &&
-        !(mem_ld_rsp_valid && response_word==request_word && !request_store);
+    wire [WORD_W-1:0] refill_distance = refill_load_word - request_word;
+    wire refill_load_ready = state == REFILL && refill_distance < received_count &&
+        ld_req_payload[31:OFFSET_W] == request_addr[31:OFFSET_W];
     wire refill_load_fire = ld_req_valid && refill_load_ready;
-    wire critical_response = state==REFILL && mem_ld_rsp_valid &&
-        response_word==request_word && !request_store;
-    reg hum_pending, hum_probe, hum_retry, hum_held;
+
+    // 回填空拍可以探测另一笔 Load，未命中时等当前行安装后重试。
+    localparam [1:0] HUM_IDLE = 0, HUM_PROBE = 1, HUM_RETRY = 2, HUM_HOLD = 3;
+    reg [1:0] hum_state;
     reg [LD_BITS-1:0] hum_request;
-    reg [31:0] hum_data;
-    wire [SET_W-1:0] hum_set = SET_W'((hum_request[31:0]>>OFFSET_W)&(SETS-1));
-    wire [WORD_W-1:0] hum_word = hum_request[2 +: WORD_W];
-    wire [WAYS*32-1:0] hum_probe_words;
-    wire [WAYS*8*WORD_W-1:0] hum_word_select;
-    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(WAYS*8))
-        distribute_hum_word(hum_word, hum_word_select);
-    for (genvar way=0; way<WAYS; way=way+1) begin : g_hum_word
-        for (genvar part=0; part<8; part=part+1) begin : g_part
-            wire [WORD_W-1:0] selected = hum_word_select[(way*8+part)*WORD_W +: WORD_W];
-            assign hum_probe_words[way*32+part*4 +: 4] = way_rdata[way*LINE_BITS+32*selected+part*4 +: 4];
-        end
-    end
-    reg hum_hit;
-    reg [WAY_W-1:0] hum_hit_way;
-    reg [31:0] hum_hit_data;
-    wire primary_response = hit_load || critical_response || refill_hit_pending;
-    wire hum_response = hum_pending && (hum_held || (hum_probe && hum_hit)) && !primary_response;
-    wire hum_can_read = state==REFILL && !mem_ld_rsp_valid &&
-        !hum_pending && !refill_load_ready;
+    wire hum_probe = hum_state == HUM_PROBE;
+    wire hum_can_read = state == REFILL && !mem_ld_rsp_valid &&
+        hum_state == HUM_IDLE && !refill_load_ready;
     wire hum_accept = ld_req_valid && hum_can_read;
-    wire replay_hum = hum_pending && hum_retry && state==IDLE;
+    wire replay_hum = hum_state == HUM_RETRY && state == IDLE;
 
     wire [1:0] lookup_store_select;
     (* keep_hierarchy, keep *) signal_fanout #(.BRANCHES(2))
@@ -154,23 +153,21 @@ module dcache #(
             hum_request[half*16 +: 16] : ld_req_payload[half*16 +: 16];
     end
     wire [SET_W-1:0] lookup_set = SET_W'((lookup_addr >> OFFSET_W) & (SETS-1));
-    wire [SET_W-1:0] request_set = SET_W'((request_addr >> OFFSET_W) & (SETS-1));
-    wire [WORD_W-1:0] request_word = WORD_W'((request_addr >> 2) & (WORDS-1));
-    wire [WORD_W-1:0] response_word = mem_ld_rsp_payload[32 +: WORD_W];
-    wire [WORD_W-1:0] refill_index = request_word + WORD_W'(sent_count);
-    wire [WAYS*TAG_W-1:0] tag_rdata;
-    wire [WAYS*LINE_BITS-1:0] way_rdata;
+
+    wire ram_address = lookup_addr[31:28] == 0;
+
+    // 普通查询和 miss 期间的探测共用 SRAM 读结果，原 miss 地址保持不变。
+    wire [31:0] probe_addr = hum_probe ? hum_request[31:0] : request_addr;
+    wire [SET_W-1:0] probe_set = SET_W'((probe_addr >> OFFSET_W) & (SETS-1));
+    wire [WORD_W-1:0] probe_word = probe_addr[2 +: WORD_W];
     localparam integer META_LOW_W = (SET_W<4) ? SET_W : 4;
     localparam integer META_WORDS = 2**META_LOW_W;
     localparam integer META_GROUPS = (SETS+META_WORDS-1)/META_WORDS;
-    wire [2*WAYS-1:0] selected_metadata [0:1];
-    wire [WAYS-1:0] request_valid = selected_metadata[0][WAYS-1:0];
-    wire [WAYS-1:0] request_dirty = selected_metadata[0][2*WAYS-1:WAYS];
-    wire [WAYS-1:0] hum_valid = selected_metadata[1][WAYS-1:0];
-    for (genvar port=0; port<2; port=port+1) begin : g_metadata_read
+    wire [WAYS-1:0] probe_valid, probe_dirty;
+    generate
+    begin : g_metadata_read
         wire [SET_W-1:0] addr;
-        (* keep_hierarchy, keep *) signal_buffer #(.WIDTH(SET_W)) isolate_address(
-            (port==0) ? request_set : hum_set, addr);
+        (* keep_hierarchy, keep *) signal_buffer #(.WIDTH(SET_W)) isolate_address(probe_set, addr);
         wire [META_WORDS-1:0] low_decode;
         wire [META_GROUPS*META_WORDS-1:0] group_decode;
         wire [2*WAYS-1:0] group_data [0:META_GROUPS-1];
@@ -199,8 +196,10 @@ module dcache #(
             data = 0;
             for (integer group=0; group<META_GROUPS; group=group+1) data = data | group_data[group];
         end
-        assign selected_metadata[port] = data;
+        assign {probe_dirty, probe_valid} = data;
     end
+    endgenerate
+
     reg lookup_hit, invalid_found;
     reg [WAY_W-1:0] hit_way, replacement_way;
     always @* begin
@@ -209,49 +208,72 @@ module dcache #(
         invalid_found = 0;
         replacement_way = replace_way[request_set];
         for (integer way = 0; way < WAYS; way = way+1) begin
-            if (!lookup_hit && request_valid[way] &&
-                tag_rdata[way*TAG_W +: TAG_W] == request_addr[31 -: TAG_W]) begin
+            if (!lookup_hit && probe_valid[way] &&
+                tag_rdata[way*TAG_W +: TAG_W] == probe_addr[31 -: TAG_W]) begin
                 lookup_hit = 1;
                 hit_way = WAY_W'(way);
             end
-            if (!invalid_found && !request_valid[way]) begin
+            if (!invalid_found && !probe_valid[way]) begin
                 invalid_found = 1;
                 replacement_way = WAY_W'(way);
             end
         end
     end
-    always @* begin
-        hum_hit = 0; hum_hit_data = 0; hum_hit_way = 0;
-        for (integer way=0; way<WAYS; way=way+1)
-            if (hum_valid[way] && tag_rdata[way*TAG_W +: TAG_W]==hum_request[31 -: TAG_W]) begin
-                hum_hit = 1;
-                hum_hit_way = WAY_W'(way);
-                hum_hit_data = hum_probe_words[way*32 +: 32];
-            end
-    end
+
     wire hit_load = state == PROBE && lookup_hit && !request_store;
     wire hit_store = state == PROBE && lookup_hit && request_store;
-    wire writeback_complete = state == WRITEBACK && write_fire && sent_count == WORDS-1;
-    wire wb_drained = (wb_outstanding == 0) || (wb_outstanding == 6'd1 && mem_st_rsp_valid);
-    wire tag_en = ((accept || hum_accept) && ram_address) || state == INSTALL;
-    wire [SET_W-1:0] tag_addr = state == INSTALL ? request_set : lookup_set;
+
+    wire [WAYS*32-1:0] probe_words;
+    wire [WAYS*8*WORD_W-1:0] probe_word_select;
+    wire [2*WAY_W-1:0] probe_way_select;
+    wire [31:0] hit_word;
+    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(WAYS*8))
+        distribute_probe_word(probe_word, probe_word_select);
+    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WAY_W), .BRANCHES(2))
+        distribute_probe_way(hit_way, probe_way_select);
+    for (genvar w=0; w<WAYS; w=w+1) begin : g_probe_word
+        for (genvar part=0; part<8; part=part+1) begin : g_part
+            wire [WORD_W-1:0] word_index = probe_word_select[(w*8+part)*WORD_W +: WORD_W];
+            assign probe_words[w*32+part*4 +: 4] = way_rdata[w*LINE_BITS+32*word_index+part*4 +: 4];
+        end
+    end
+    for (genvar h=0; h<2; h=h+1) begin : g_hit_word
+        wire [WAY_W-1:0] way_index = probe_way_select[h*WAY_W +: WAY_W];
+        assign hit_word[h*16 +: 16] = probe_words[32*way_index+h*16 +: 16];
+    end
 
     wire store_can_probe = hit_store &&
         lookup_addr[2 +: WORD_W] != request_word;
-    assign st_req_ready = (state == IDLE && !replay_hum) || hit_load || store_can_probe;
-    assign ld_req_ready = (st_req_ready && !st_req_valid) || refill_load_ready ||
-        hum_can_read;
+    wire probe_ready = (state == IDLE && !replay_hum) || hit_load || store_can_probe;
+    assign st_req_ready = probe_ready;
+    assign ld_req_ready = (probe_ready && !st_req_valid) || refill_load_ready || hum_can_read;
     wire accept_store = st_req_valid && st_req_ready;
-    wire accept_load = ld_req_valid && ld_req_ready && !refill_load_ready && !hum_can_read;
-    wire accept = accept_store || accept_load || replay_hum;
-    wire ram_address = lookup_addr[31:28] == 0;
+    wire accept = replay_hum || (probe_ready && (st_req_valid || ld_req_valid));
+
     wire [6:0] accept_capture;
     (* keep_hierarchy, keep *) signal_fanout #(.BRANCHES(7))
         distribute_accept(accept, accept_capture);
+
+    for (genvar half=0; half<2; half=half+1) begin : g_request_capture
+        always @(posedge clock) begin
+            if (accept_capture[half]) request_addr[half*16 +: 16] <= lookup_addr[half*16 +: 16];
+            if (accept_capture[2+half]) request_data[half*16 +: 16] <= st_req_payload[4+half*16 +: 16];
+        end
+    end
+    always @(posedge clock) begin
+        if (accept_capture[4]) request_mask <= st_req_payload[3:0];
+        if (accept_capture[5]) request_identity <= replay_hum ? hum_request[LD_BITS-1:32] : ld_req_payload[LD_BITS-1:32];
+        if (accept_capture[6]) request_store <= accept_store;
+    end
+
+    wire primary_response = hit_load || critical_response || refill_hit_pending;
+    wire hum_response = !primary_response && (hum_state == HUM_HOLD || (hum_probe && lookup_hit));
+
     assign ld_rsp_valid = primary_response || hum_response;
     localparam integer RESPONSE_GROUPS = (LD_BITS+15)/16;
     wire [RESPONSE_GROUPS-1:0] hum_response_choice;
-    wire [LD_BITS-1:0] hum_payload = {hum_request[LD_BITS-1:32], hum_held ? hum_data : hum_hit_data};
+    wire [LD_BITS-1:0] hum_payload = hum_state == HUM_HOLD ?
+        hum_request : {hum_request[LD_BITS-1:32], hit_word};
     wire [LD_BITS-1:0] primary_payload =
         critical_response ? {request_identity, mem_ld_rsp_payload[31:0]} :
         state == PROBE ? {request_identity, hit_word} : refill_hit_response;
@@ -265,71 +287,35 @@ module dcache #(
     end
     assign st_rsp_valid = hit_store || store_pending;
 
-    reg ram_en, ram_we;
-    reg [SET_W-1:0] ram_addr;
-    reg [LINE_BYTES-1:0] ram_mask;
-    reg [WAY_W-1:0] ram_way;
     wire read_all_ways = (accept || hum_accept) && ram_address;
-    wire [WAYS*32-1:0] probe_words;
-    wire [WAYS*8*WORD_W-1:0] probe_word_select;
-    wire [2*WAY_W-1:0] probe_way_select;
-    wire [31:0] hit_word;
-    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(WAYS*8))
-        distribute_probe_word(request_word, probe_word_select);
-    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WAY_W), .BRANCHES(2))
-        distribute_probe_way(hit_way, probe_way_select);
-    for (genvar w=0; w<WAYS; w=w+1) begin : g_probe_word
-        for (genvar part=0; part<8; part=part+1) begin : g_part
-            wire [WORD_W-1:0] word_index = probe_word_select[(w*8+part)*WORD_W +: WORD_W];
-            assign probe_words[w*32+part*4 +: 4] = way_rdata[w*LINE_BITS+32*word_index+part*4 +: 4];
-        end
-    end
-    for (genvar h=0; h<2; h=h+1) begin : g_hit_word
-        wire [WAY_W-1:0] way_index = probe_way_select[h*WAY_W +: WAY_W];
-        assign hit_word[h*16 +: 16] = probe_words[32*way_index+h*16 +: 16];
-    end
+    wire tag_en = read_all_ways || state == INSTALL;
+    wire [SET_W-1:0] tag_addr = state == INSTALL ? request_set : lookup_set;
+
+    wire probe_miss = state == PROBE && !lookup_hit;
+    wire reread_victim = probe_miss && probe_partial;
+    wire ram_we = hit_store || refill_write || (state == INSTALL && request_store);
+    wire ram_en = read_all_ways || reread_victim || ram_we;
+    wire [WAY_W-1:0] ram_way = hit_store ? hit_way : reread_victim ? replacement_way : victim_way;
+    reg [LINE_BYTES-1:0] ram_mask;
     always @* begin
-        ram_en = 0;
-        ram_we = 0;
-        ram_addr = lookup_set;
         ram_mask = 0;
-        ram_way = victim_way;
-        if ((accept || hum_accept) && ram_address) ram_en = 1;
-        if (hit_store) begin
-            ram_en = 1;
-            ram_we = 1;
-            ram_addr = request_set;
-            ram_way = hit_way;
-            ram_mask[4*request_word +: 4] = request_mask;
-        end
-        if (state==PROBE && !lookup_hit && probe_partial) begin
-            ram_en = 1; ram_we = 0; ram_addr = request_set; ram_way = replacement_way;
-        end
-        if (state == REFILL && mem_ld_rsp_valid) begin
-            ram_en = 1;
-            ram_we = 1;
-            ram_addr = request_set;
-            ram_mask[4*response_word +: 4] = 4'b1111;
-        end
-        if (state == INSTALL && request_store) begin
-            ram_en = 1;
-            ram_we = 1;
-            ram_addr = request_set;
-            ram_mask[4*request_word +: 4] = request_mask;
-        end
+        if (refill_write) ram_mask[4*response_word +: 4] = 4'b1111;
+        else if (ram_we) ram_mask[4*request_word +: 4] = request_mask;
     end
+
     localparam integer BANK_CONTROL_BITS = 3+WAY_W;
     wire [WAYS*WORDS*BANK_CONTROL_BITS-1:0] bank_control;
     wire [WAYS*WORDS*SET_W-1:0] bank_address, bank_read_address;
     wire [WAYS*WORDS-1:0] bank_saved_read;
     (* keep_hierarchy, keep *) signal_fanout #(.BRANCHES(WAYS*WORDS))
-        distribute_bank_saved_read(state==PROBE && !lookup_hit && probe_partial, bank_saved_read);
+        distribute_bank_saved_read(reread_victim, bank_saved_read);
     (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(SET_W), .BRANCHES(WAYS*WORDS))
         distribute_bank_read_address(lookup_set, bank_read_address);
     (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(BANK_CONTROL_BITS), .BRANCHES(WAYS*WORDS))
         distribute_bank_control({ram_way, read_all_ways, ram_we, ram_en}, bank_control);
     (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(SET_W), .BRANCHES(WAYS*WORDS))
-        distribute_bank_address(ram_addr, bank_address);
+        distribute_bank_address(request_set, bank_address);
+
     wire [WORDS*32-1:0] bank_wdata;
     wire [WORDS*32-1:0] store_word_data, refill_word_data;
     wire [WORDS*2-1:0] refill_select;
@@ -345,6 +331,7 @@ module dcache #(
                 refill_word_data[word*32+h*16 +: 16] : store_word_data[word*32+h*16 +: 16];
         end
     end
+
     for (genvar way = 0; way < WAYS; way = way+1) begin : g_way
         wire tag_selected = read_all_ways || (victim_way == WAY_W'(way));
         sram_fakeram #(.DEPTH(SETS), .WIDTH(TAG_W)) tag_ram (
@@ -377,47 +364,10 @@ module dcache #(
                 .rdata(way_rdata[way*LINE_BITS+word*32 +: 32]));
         end
     end
-    for (genvar s = 0; s < SETS; s = s+1) begin : g_replacement
-        always @(posedge clock) begin
-            if (reset) replace_way[s] <= 0;
-            else if (state == INSTALL && request_set == SET_W'(s))
-                replace_way[s] <= victim_way == WAY_W'(WAYS-1) ?
-                    WAY_W'(0) : victim_way + 1'b1;
-            else if (WAYS == 2 && (hit_load || hit_store) && request_set == SET_W'(s))
-                replace_way[s] <= hit_way ^ WAY_W'(1);
-            else if (WAYS == 2 && hum_probe && hum_hit && hum_set == SET_W'(s))
-                replace_way[s] <= hum_hit_way ^ WAY_W'(1);
-        end
-    end
-
-    assign mem_ld_req_valid = state == REFILL && sent_count < WORDS;
-    assign mem_ld_req_payload = {request_identity[GEN_WIDTH+LIDW-1 -: GEN_WIDTH],
-        refill_index, (request_addr & ~(32'(LINE_BYTES-1))) + 32'(4*refill_index)};
-    assign mem_st_req_valid = (state == WRITEBACK && sent_count < WORDS) ||
-        (state == IO_SEND && wb_outstanding == 0);
-    wire [8*WORD_W-1:0] writeback_word_select, refill_word_select;
-    wire [31:0] writeback_word, refill_word;
-    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(8))
-        distribute_writeback_word(WORD_W'(sent_count), writeback_word_select);
-    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(8))
-        distribute_refill_word(refill_load_word, refill_word_select);
-    for (genvar part=0; part<8; part=part+1) begin : g_victim_word
-        wire [WORD_W-1:0] wb_index = writeback_word_select[part*WORD_W +: WORD_W];
-        wire [WORD_W-1:0] ld_index = refill_word_select[part*WORD_W +: WORD_W];
-        assign writeback_word[part*4 +: 4] = victim_data[32*wb_index+part*4 +: 4];
-        assign refill_word[part*4 +: 4] = victim_data[32*ld_index+part*4 +: 4];
-    end
-    assign mem_st_req_payload = state == IO_SEND ?
-        {request_addr, request_data, request_mask} :
-        {((32'(victim_tag) << (OFFSET_W+INDEX_BITS)) |
-          (32'(victim_set) << OFFSET_W)) + 32'(4*sent_count),
-         writeback_word, 4'b1111};
-    wire read_fire = mem_ld_req_valid && mem_ld_req_ready;
-    wire write_fire = mem_st_req_valid && mem_st_req_ready;
 
     localparam integer VICTIM_GROUPS = (LINE_BITS+15)/16;
     wire [WAY_W:0] victim_capture = {state==VICTIM ? victim_way : replacement_way,
-        (state==VICTIM || (state==PROBE && !lookup_hit))};
+        (state == VICTIM || probe_miss)};
     wire [(VICTIM_GROUPS+1)*(WAY_W+1)-1:0] victim_control;
     (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WAY_W+1), .BRANCHES(VICTIM_GROUPS+1))
         distribute_victim_capture(victim_capture, victim_control);
@@ -428,7 +378,7 @@ module dcache #(
         always @(posedge clock)
             if (victim_control[g*(WAY_W+1)])
                 victim_data[FIRST +: BITS] <= way_rdata[capture_way*LINE_BITS+FIRST +: BITS];
-            else if (state==REFILL && mem_ld_rsp_valid && response_word==WORD_W'(FIRST/32))
+            else if (refill_write && response_word == WORD_W'(FIRST/32))
                 victim_data[FIRST +: BITS] <= mem_ld_rsp_payload[FIRST%32 +: BITS];
     end
     wire [WAY_W-1:0] capture_tag_way = victim_control[VICTIM_GROUPS*(WAY_W+1)+1 +: WAY_W];
@@ -436,30 +386,108 @@ module dcache #(
         if (victim_control[VICTIM_GROUPS*(WAY_W+1)] && state!=VICTIM)
             victim_tag <= tag_rdata[capture_tag_way*TAG_W +: TAG_W];
 
-    for (genvar half=0; half<2; half=half+1) begin : g_request_capture
+    // 写回和回填互斥，共用缓存行的读端口。
+    wire [WORD_W-1:0] buffer_index = state == WRITEBACK ? WORD_W'(sent_count) : refill_load_word;
+    wire [8*WORD_W-1:0] buffer_word_select;
+    wire [31:0] buffer_word;
+    (* keep_hierarchy, keep *) signal_fanout #(.WIDTH(WORD_W), .BRANCHES(8))
+        distribute_buffer_word(buffer_index, buffer_word_select);
+    for (genvar part=0; part<8; part=part+1) begin : g_victim_word
+        wire [WORD_W-1:0] index = buffer_word_select[part*WORD_W +: WORD_W];
+        assign buffer_word[part*4 +: 4] = victim_data[32*index+part*4 +: 4];
+    end
+
+    wire [WORD_W-1:0] refill_index = request_word + WORD_W'(sent_count);
+
+    assign mem_ld_req_valid = state == REFILL && sent_count < COUNT_W'(WORDS);
+    assign mem_ld_req_payload = {request_identity[GEN_WIDTH+LIDW-1 -: GEN_WIDTH],
+        refill_index, request_addr[31:OFFSET_W], refill_index, 2'b00};
+    assign mem_st_req_valid = (state == WRITEBACK && sent_count < COUNT_W'(WORDS)) ||
+        (state == IO_SEND && wb_outstanding == 0);
+
+    assign mem_st_req_payload = state == IO_SEND ?
+        {request_addr, request_data, request_mask} :
+        {((32'(victim_tag) << (OFFSET_W+INDEX_BITS)) |
+          (32'(request_set) << OFFSET_W)) + 32'(4*sent_count),
+         buffer_word, 4'b1111};
+    wire read_fire = mem_ld_req_valid && mem_ld_req_ready;
+    wire write_fire = mem_st_req_valid && mem_st_req_ready;
+
+    wire wb_drained = (wb_outstanding == 0) || (wb_outstanding == 6'd1 && mem_st_rsp_valid);
+
+    for (genvar s = 0; s < SETS; s = s+1) begin : g_replacement
         always @(posedge clock) begin
-            if (accept_capture[half]) request_addr[half*16 +: 16] <= lookup_addr[half*16 +: 16];
-            if (accept_capture[2+half]) request_data[half*16 +: 16] <= st_req_payload[4+half*16 +: 16];
+            if (reset) replace_way[s] <= 0;
+            else if (state == INSTALL && request_set == SET_W'(s))
+                replace_way[s] <= victim_way == WAY_W'(WAYS-1) ?
+                    WAY_W'(0) : victim_way + 1'b1;
+            else if (WAYS == 2 && (state == PROBE || hum_probe) && lookup_hit && probe_set == SET_W'(s))
+                replace_way[s] <= hit_way ^ WAY_W'(1);
         end
     end
+
+    localparam integer GROUP_SIZE = 16;
+    localparam integer GROUPS = (LINES+GROUP_SIZE-1)/GROUP_SIZE;
+    wire [LINE_W-1:0] install_line = LINE_W'(victim_way*SETS + 32'(request_set));
+    wire [LINE_W-1:0] store_line = LINE_W'(hit_way*SETS + 32'(request_set));
+    wire [LINE_W-1:0] replace_line = LINE_W'(replacement_way*SETS + 32'(request_set));
+    wire [GROUPS-1:0] install_enable, store_enable;
+    for (genvar group = 0; group < GROUPS; group = group+1) begin : g_control_group
+        (* keep_hierarchy, keep *) cache_group_mask #(.WIDTH(1)) install_mask (
+            .data(state == INSTALL), .enable((install_line >> 4) == group),
+            .masked(install_enable[group]));
+        (* keep_hierarchy, keep *) cache_group_mask #(.WIDTH(1)) store_mask (
+            .data(hit_store), .enable((store_line >> 4) == group),
+            .masked(store_enable[group]));
+    end
+    for (genvar s = 0; s < LINES; s = s+1) begin : g_control
+        wire install_low = (install_line & LINE_W'(15)) == LINE_W'(s%GROUP_SIZE);
+        wire store_low = (store_line & LINE_W'(15)) == LINE_W'(s%GROUP_SIZE);
+        always @(posedge clock) begin
+            if (reset) begin
+                dirty[s] <= 0;
+                valid[s] <= 0;
+            end else begin
+                // 替换期间该行无效，安装时直接覆盖 dirty。
+                if (probe_miss && replace_line == LINE_W'(s)) valid[s] <= 0;
+                if (store_enable[s/GROUP_SIZE] && store_low) dirty[s] <= 1;
+                if (install_enable[s/GROUP_SIZE] && install_low) begin
+                    dirty[s] <= request_store;
+                    valid[s] <= 1;
+                end
+            end
+        end
+    end
+
     always @(posedge clock) begin
-        if (accept_capture[4]) request_mask <= st_req_payload[3:0];
-        if (accept_capture[5]) request_identity <= replay_hum ? hum_request[LD_BITS-1:32] : ld_req_payload[LD_BITS-1:32];
-        if (accept_capture[6]) request_store <= accept_store;
+        if (reset) hum_state <= HUM_IDLE;
+        else case (hum_state)
+            HUM_IDLE: if (hum_accept) begin
+                hum_request <= ld_req_payload;
+                hum_state <= HUM_PROBE;
+            end
+            HUM_PROBE: begin
+                if (!lookup_hit) hum_state <= HUM_RETRY;
+                else if (primary_response) begin
+                    // 已命中，无需重试，借用地址位暂存响应数据。
+                    hum_request[31:0] <= hit_word;
+                    hum_state <= HUM_HOLD;
+                end else hum_state <= HUM_IDLE;
+            end
+            HUM_RETRY: if (replay_hum) hum_state <= HUM_IDLE;
+            HUM_HOLD: if (hum_response) hum_state <= HUM_IDLE;
+        endcase
     end
 
     always @(posedge clock) begin
         store_pending <= 0;
         refill_hit_pending <= refill_load_fire;
         if (refill_load_fire)
-            refill_hit_response <= {ld_req_payload[LD_BITS-1:32], refill_word};
-        if (state==PROBE && !lookup_hit) refill_valid <= 0;
-        if (state==REFILL && mem_ld_rsp_valid) refill_valid[response_word] <= 1;
+            refill_hit_response <= {ld_req_payload[LD_BITS-1:32], buffer_word};
         if (accept) probe_partial <= hit_store;
         if (reset) begin
-            hum_pending <= 0; hum_probe <= 0; hum_retry <= 0; hum_held <= 0;
             state <= IDLE; probe_partial <= 0;
-            refill_valid <= 0; refill_hit_pending <= 0;
+            refill_hit_pending <= 0;
             store_pending <= 0;
             sent_count <= 0;
             received_count <= 0;
@@ -471,25 +499,14 @@ module dcache #(
                 2'b01: wb_outstanding <= wb_outstanding - 1'b1;
                 default: begin end
             endcase
-            hum_probe <= hum_accept;
-            if (hum_accept) begin
-                hum_pending <= 1; hum_request <= ld_req_payload;
-                hum_retry <= 0; hum_held <= 0;
-            end
-            if (hum_probe) begin
-                if (!hum_hit) hum_retry <= 1;
-                else if (primary_response) begin hum_held <= 1; hum_data <= hum_hit_data; end
-            end
-            if (hum_response || replay_hum) begin hum_pending <= 0; hum_retry <= 0; hum_held <= 0; end
             case (state)
                 IDLE, PROBE: begin
-                    if (state == PROBE && !lookup_hit) begin
-                        victim_set <= request_set;
+                    if (probe_miss) begin
                         victim_way <= replacement_way;
                         sent_count <= 0;
                         received_count <= 0;
                         wb_had_prior <= !wb_drained;
-                        if (request_valid[replacement_way] && request_dirty[replacement_way])
+                        if (probe_valid[replacement_way] && probe_dirty[replacement_way])
                             state <= probe_partial ? VICTIM : WRITEBACK;
                         else
                             state <= wb_drained ? REFILL : WRITE_WAIT;
@@ -501,34 +518,19 @@ module dcache #(
                         end
                     end
                 end
-                VICTIM: begin
-                    sent_count <= 0;
-                    received_count <= 0;
-                    state <= WRITEBACK;
-                end
-                WRITEBACK: begin
-                    if (write_fire) begin
-                        if (sent_count == WORDS-1) begin
-                            sent_count <= 0;
-                            received_count <= 0;
-                            state <= wb_had_prior ? WRITE_WAIT : REFILL;
-                        end else begin
-                            sent_count <= sent_count + 1'b1;
-                        end
-                    end
-                end
-                WRITE_WAIT: begin
-                    if (wb_drained) begin
+                VICTIM: state <= WRITEBACK;
+                WRITEBACK: if (write_fire) begin
+                    if (sent_count == COUNT_W'(WORDS-1)) begin
                         sent_count <= 0;
-                        received_count <= 0;
-                        state <= REFILL;
-                    end
+                        state <= wb_had_prior ? WRITE_WAIT : REFILL;
+                    end else sent_count <= sent_count + 1'b1;
                 end
+                WRITE_WAIT: if (wb_drained) state <= REFILL;
                 REFILL: begin
                     if (read_fire) sent_count <= sent_count + 1'b1;
                     if (mem_ld_rsp_valid) begin
                         received_count <= received_count + 1'b1;
-                        if (received_count == WORDS-1) state <= INSTALL;
+                        if (received_count == WORD_W'(WORDS-1)) state <= INSTALL;
                     end
                 end
                 INSTALL: begin
@@ -545,43 +547,6 @@ module dcache #(
         end
     end
 
-    localparam integer GROUP_SIZE = 16;
-    localparam integer GROUPS = (LINES+GROUP_SIZE-1)/GROUP_SIZE;
-    wire [LINE_W-1:0] install_line = LINE_W'(victim_way*SETS+request_set);
-    wire [LINE_W-1:0] store_line = LINE_W'(hit_way*SETS+request_set);
-    wire [LINE_W-1:0] victim_line = LINE_W'(victim_way*SETS+victim_set);
-    wire [GROUPS-1:0] install_enable, store_enable, clear_enable;
-    for (genvar group = 0; group < GROUPS; group = group+1) begin : g_control_group
-        (* keep_hierarchy, keep *) cache_group_mask #(.WIDTH(1)) install_mask (
-            .data(state == INSTALL), .enable((install_line >> 4) == group),
-            .masked(install_enable[group]));
-        (* keep_hierarchy, keep *) cache_group_mask #(.WIDTH(1)) store_mask (
-            .data(hit_store), .enable((store_line >> 4) == group),
-            .masked(store_enable[group]));
-        (* keep_hierarchy, keep *) cache_group_mask #(.WIDTH(1)) clear_mask (
-            .data(writeback_complete), .enable((victim_line >> 4) == group),
-            .masked(clear_enable[group]));
-    end
-    for (genvar s = 0; s < LINES; s = s+1) begin : g_control
-        wire install_low = (install_line & LINE_W'(15)) == LINE_W'(s%GROUP_SIZE);
-        wire store_low = (store_line & LINE_W'(15)) == LINE_W'(s%GROUP_SIZE);
-        wire victim_low = (victim_line & LINE_W'(15)) == LINE_W'(s%GROUP_SIZE);
-        always @(posedge clock) begin
-            if (reset) begin
-                dirty[s] <= 0;
-                valid[s] <= 0;
-            end else begin
-                if (state==PROBE && !lookup_hit &&
-                    LINE_W'(replacement_way*SETS+request_set)==LINE_W'(s)) valid[s] <= 0;
-                if (store_enable[s/GROUP_SIZE] && store_low) dirty[s] <= 1;
-                if (clear_enable[s/GROUP_SIZE] && victim_low) dirty[s] <= 0;
-                if (install_enable[s/GROUP_SIZE] && install_low) begin
-                    dirty[s] <= request_store;
-                    valid[s] <= 1;
-                end
-            end
-        end
-    end
 endmodule
 
 module cache_group_mask #(
